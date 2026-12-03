@@ -30,15 +30,16 @@ HTTP 端口来自 [launchSettings.json](../src/MASA.Lingua.Server/Properties/lau
 ## 2. 建项目
 
 ```bash
-curl -X POST http://localhost:62641/api/v1/projects/demo
-# {"project":"demo","defaultCulture":"zh-CN","created":true,"writeKey":"..."}
+curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
+# {"project":"demo","defaultCulture":"en-US","created":true,"writeKey":"..."}
 ```
 
 - 如果服务端配置了 `Lingua:Distribution:WriteApiKey`，建项目、导入、删除都要加请求头 `-H "X-Lingua-Key: <该密钥>"`（没带 `401`、不匹配 `403`）。它是部署级的共享密钥，不是下面每个项目各自的 `writeKey`。
 - 项目编码只允许 ASCII 字母、数字、`-`、`_`（1–64 位），其余一律 `400`。
 - 幂等：项目已存在时返回 `200` 且 `created: false`，不改动任何配置。
 - `writeKey`（仅新建时返回）用于缺词上报鉴权；打算用服务端 SDK 上报就先存下来。
-- 默认语种：默认 `zh-CN`，支持 `zh-CN` / `en-US` / `ja-JP`。语种在导入时按需自动补齐。
+- `defaultCulture` 是词条**源文案**所用的语种（也是译文缺失时的回退语种）。下面的示例是英文，所以这里指定 `en-US`；不传就是 `zh-CN`。新项目支持「默认语种 + `zh-CN` / `en-US` / `ja-JP`」，语种在导入时按需自动补齐。
+- 默认语种只能在项目还没有词条时指定——之后在管理后台改默认语种，已有词条的源文案不会随之迁移，所以一开始就定好。对已存在的项目重复创建：值相同是空操作；值不同返回 `409`（带当前的 `defaultCulture`），不改任何数据。语种代码不合法返回 `400`。
 
 ## 3. 导入并发布
 
@@ -55,6 +56,8 @@ curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en
 - `defaultNs` 不传或留空 = **项目根命名空间**——顶层扁平 key 发布为 JSON 根级裸 key。
 - 占位符是命名的（`{name}`）或位置参数（`{0}`）。
 - 请求体上限 10 MB（超限返回 `413`）。
+- **导入顺序不影响结果。** 先导入非默认语种时，词条的源文案暂时为空（需要源文案的占位符 / 长度 / 术语校验会延后；响应里的 `sourceUnknownEntries` 会告诉你有多少条）；之后再导入默认语种补齐源文案（`sourceFilled`），已导入的译文**不会**被标成「待复核」——只有改写一个已知的源文案才会。仍建议先导入默认语种：其它语种导入时就能立刻对着源文案校验。
+- `import-json` 也接受 `defaultCulture`（规则同上），适用于项目已存在但还是空的、创建时没带它的情况。
 
 验证发布产物：
 

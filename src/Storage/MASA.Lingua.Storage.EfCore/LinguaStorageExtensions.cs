@@ -263,8 +263,9 @@ public static class LinguaStorageExtensions
     /// <summary>
     /// 按项目播种内置词条。
     /// <para>
-    /// 语种顺序有语义：默认语种必须最先导入，它决定 <c>SourceText</c> 与 <c>SourceTextHash</c>；
-    /// 其余语种随后导入时源文案才已知，占位符/长度/术语校验与「源文案已变更」判定才是有效值。
+    /// 语种顺序不再影响结果（先导入其它语种、后补默认语种也不会把译文标成待复核），仍然让默认语种最先导入：
+    /// 它决定 <c>SourceText</c> 与 <c>SourceTextHash</c>，其余语种随后导入时源文案已知，占位符/长度/术语校验当场生效，
+    /// 而不是等到补导入默认语种后再补做。
     /// </para>
     /// <para>
     /// 命名空间取 <see cref="LinguaSeed.SeedProject.NamespaceCode"/>：两个 auth 项目为空串（项目根），
@@ -285,7 +286,7 @@ public static class LinguaStorageExtensions
                     culture,
                     LinguaSeed.ReadBundle(seed.Code, culture),
                     seed.NamespaceCode,
-                    ct);
+                    ct: ct);
             }
         }
     }

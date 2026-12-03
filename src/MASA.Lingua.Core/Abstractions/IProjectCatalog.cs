@@ -6,13 +6,19 @@ namespace MASA.Lingua.Core.Abstractions;
 /// 项目元数据概览（不含词条/译文/术语）：管理页只需要语种、发布策略与最近发布结果的场景用它，
 /// 避免为读几个字段把整个项目的词条树拉进内存。
 /// </summary>
+/// <param name="HasEntries">
+/// 项目自有的命名空间下是否已有任何词条（共享命名空间不算）。没有词条时默认语种还能在导入时指定
+/// （见 <see cref="IEntryCatalog.ImportJsonBundleAsync"/> 的 <c>defaultCulture</c>），有了就只能在语种设置里改。
+/// 仅用于界面决定是否展示「默认语种」选择，写入时由服务端重新判定，不依赖这个值。
+/// </param>
 public sealed record ProjectOverview(
     string Code,
     string DefaultCulture,
     IReadOnlyList<string> SupportedCultures,
     PublishPolicy PublishPolicy,
     DateTimeOffset? LastPublishedAt,
-    string? LastPublishedVersionHash);
+    string? LastPublishedVersionHash,
+    bool HasEntries = false);
 
 /// <summary>
 /// 项目命名空间的轻量投影：只带编码与「覆盖了共享词条」的词条 Key 集合，不含源文案与译文。
@@ -130,17 +136,25 @@ public interface IProjectCatalog
     /// 不合法时抛 LinguaValidationException。
     /// </para>
     /// <para>创建时同步生成项目写密钥（缺词上报鉴权，见 <see cref="RegenerateWriteKeyAsync"/>）。</para>
+    /// <para>
+    /// <paramref name="defaultCulture"/>：新项目的默认语种（词条源文案的语种），null 或空白 = 骨架默认的 zh-CN。
+    /// 代码会规范化并校验（非法抛 <see cref="MASA.Lingua.Core.Localization.LinguaValidationException"/>），
+    /// 默认语种排在语种列表首位并保证包含它。项目已存在时不改任何配置；但若显式指定的默认语种与已有项目的不一致，
+    /// 抛 <see cref="MASA.Lingua.Core.Localization.DefaultCultureConflictException"/>，而不是悄悄忽略。
+    /// </para>
     /// </summary>
-    Task<Project> CreateProjectAsync(string projectCode, CancellationToken ct = default);
+    Task<Project> CreateProjectAsync(string projectCode, string? defaultCulture = null, CancellationToken ct = default);
 
     /// <summary>
-    /// <see cref="CreateProjectAsync"/> 的带结果版：同样幂等、同样的编码校验与骨架默认值，
+    /// <see cref="CreateProjectAsync"/> 的带结果版：同样幂等、同样的编码校验与骨架默认值、同样的 <paramref name="defaultCulture"/> 语义，
     /// 但额外告诉调用方「这一行是不是本次调用创建的」（<see cref="ProjectCreationResult.Created"/>）。
-    /// 两个调用方并发创建同一编码时，唯一索引只放行一个：赢的一方 Created = true，输的一方回读已有项目并返回 Created = false。
+    /// 两个调用方并发创建同一编码时，唯一索引只放行一个：赢的一方 Created = true，输的一方回读已有项目并返回 Created = false
+    /// （输家指定的默认语种与赢家的不一致时同样抛 <see cref="MASA.Lingua.Core.Localization.DefaultCultureConflictException"/>）。
     /// 需要区分「新建」与「已存在」的入口（例如只向创建者返回写密钥的 HTTP 端点）必须用这个方法，
     /// 不能靠「返回了项目」推断自己创建了它。
     /// </summary>
-    Task<ProjectCreationResult> CreateProjectIfAbsentAsync(string projectCode, CancellationToken ct = default);
+    Task<ProjectCreationResult> CreateProjectIfAbsentAsync(
+        string projectCode, string? defaultCulture = null, CancellationToken ct = default);
 
     /// <summary>
     /// 重置项目写密钥（缺词上报鉴权，<c>X-Lingua-Key</c> 头）：生成新密钥并返回明文（旧密钥立即失效）。

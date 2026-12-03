@@ -74,8 +74,8 @@ dotnet run --project src/MASA.Lingua.Server -- \
 ```
 
 ```bash
-# 3. 建项目、导入草稿、发布
-curl -X POST http://localhost:62641/api/v1/projects/demo
+# 3. 建项目（defaultCulture = 源文案所用的语种）、导入草稿、发布
+curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
 
 curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en-US&publish=true" \
   -H "Content-Type: application/json" \

@@ -687,6 +687,7 @@ Masa 里只有 **Material 调色板**的固定色（`red--text`、`grey lighten-
 | `.lingua-shell` | 内容栏线：`max-width: 1560px`（Masa 无 sizing 工具类） | 否 |
 | `.lingua-page-head` | 页头两列：标题在左、操作在右，窄屏换行 | 否 |
 | `.lingua-metrics` / `.lingua-metric` | 分隔式指标条（app-screens §5 的 KPI 形态） | 是（token） |
+| `.lingua-culture-field` | 横幅 / 表单行里的语种选择器宽度范围（`MAutocomplete` 默认撑满整行；Masa 无 `width` / `max-width` 工具类） | 否 |
 | `.lingua-bar` | 堆叠完成度条的几何（高度/圆角/裁剪） | 否 |
 | `.lingua-num` | `font-variant-numeric: tabular-nums`（数字对齐） | 否 |
 | `.lingua-drawer` / `-head` / `-body` / `-foot` | 抽屉三段式：头部固定、body 滚动、footer 贴底 | 否 |

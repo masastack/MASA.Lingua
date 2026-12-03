@@ -74,8 +74,8 @@ dotnet run --project src/MASA.Lingua.Server -- \
 ```
 
 ```bash
-# 3. Create a project, import a draft, publish it
-curl -X POST http://localhost:62641/api/v1/projects/demo
+# 3. Create a project (defaultCulture = the language the source text is written in), import a draft, publish it
+curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
 
 curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en-US&publish=true" \
   -H "Content-Type: application/json" \

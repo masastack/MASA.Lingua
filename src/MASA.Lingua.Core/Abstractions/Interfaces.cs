@@ -43,6 +43,25 @@ public sealed record JsonImportResult(
 
     /// <summary>仅大小写不同的重复词条总处数（<see cref="CaseDuplicates"/> 可能因展示上限被截断）。</summary>
     public int CaseDuplicateCount { get; init; }
+
+    /// <summary>
+    /// 本次导入「补齐了源文案」的词条数：这些词条此前只有其它语种（源文案为空），本次导入默认语种后源文案才到位。
+    /// 它们已有的其它语种译文只对齐源文案基线、状态不变——不会被标成「待复核」，也不计入 <see cref="StaleMarked"/>。
+    /// 导入顺序因此不再影响结果：先导其它语种、后导默认语种，与反过来导入的最终状态一致。
+    /// </summary>
+    public int SourceFilled { get; init; }
+
+    /// <summary>
+    /// 本次导入涉及的词条里，导入完成后源文案仍然未知（为空）的条数：它们的占位符 / 长度 / 术语校验暂时无法进行，
+    /// 等默认语种的文件导入、源文案补齐后才会校验。大于 0 时调用方应提示维护者补导入默认语种。
+    /// </summary>
+    public int SourceUnknownEntries { get; init; }
+
+    /// <summary>导入完成后项目的默认语种（源文案语种）。</summary>
+    public string DefaultCulture { get; init; } = string.Empty;
+
+    /// <summary>本次导入是否同时改了项目的默认语种（只有项目还没有任何词条时才允许改）。</summary>
+    public bool DefaultCultureChanged { get; init; }
 }
 
 public sealed record AiTranslationRequestItem(

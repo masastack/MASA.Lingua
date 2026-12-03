@@ -126,6 +126,16 @@
                             @(_creating ? "创建中…" : "创建多语言配置")
                         </MButton>
                     </div>
+                    @* 默认语种 = 词条源文案的语种，也是译文缺失时的回退语种。创建时就定好：
+                       之后再改默认语种不会迁移已有词条的源文案（见「语种设置」的确认提示）。 *@
+                    <div class="d-flex align-center flex-wrap mt-3">
+                        <span class="text-body-2 mr-3">默认语种</span>
+                        <div class="lingua-culture-field mr-4">
+                            <CultureSelect Value="@_createDefaultCulture" ValueChanged="OnCreateDefaultCultureChanged"
+                                           ExtraCodes="CreateDefaultCultureCandidates" AriaLabel="默认语种" />
+                        </div>
+                        <span class="text-caption">源文案所用的语种，也是译文缺失时的回退语种；建议现在就选对，已有词条的源文案不会随之迁移。</span>
+                    </div>
                 </MAlert>
             }
             @* 项目范围（顶栏选中的应用）要等 PM 清单返回并纠正完才算确定：此前渲染页面，各页会先按默认项目加载一遍，
@@ -169,6 +179,30 @@
     private string? _pmError;
     private bool _missingLocalConfig;
     private bool _creating;
+
+    /// <summary>
+    /// 创建横幅里「默认语种」选择的当前值。每个应用各自从 zh-CN 开始（见 <see cref="RefreshLocalStateAsync"/>），
+    /// 不把上一个应用的选择带到下一个——选错默认语种建出来的项目，源文案语种就是错的。
+    /// </summary>
+    private string _createDefaultCulture = LinguaCultures.DefaultSourceCulture;
+
+    /// <summary>当前 <see cref="_createDefaultCulture"/> 属于哪个应用：切换应用时据此重置。</summary>
+    private string? _createDefaultCultureFor;
+
+    /// <summary>
+    /// 默认语种选择器里必须可选的语种：新项目骨架的语种（zh-CN 等不一定在 ICU 的枚举结果里）。
+    /// 固定的静态实例：CultureSelect 靠「集合实例是否同一份」判断要不要重建近千项的候选来源。
+    /// </summary>
+    private static readonly string[] CreateDefaultCultureCandidates = ["zh-CN", "en-US", "ja-JP"];
+
+    private void OnCreateDefaultCultureChanged(string culture)
+    {
+        // 清空输入框得到空串：忽略，保持原选择（默认语种不能为空）
+        if (!string.IsNullOrWhiteSpace(culture))
+        {
+            _createDefaultCulture = culture;
+        }
+    }
 
     /// <summary>项目范围已按 PM 清单校验完成：之前不渲染页面内容（<c>@Body</c>），避免页面先按未校验的默认项目加载一遍。</summary>
     private bool _scopeReady;
@@ -275,6 +309,13 @@
         _missingLocalConfig = !Scope.IsShared
             && !string.IsNullOrEmpty(Scope.ProjectCode)
             && await Repository.GetProjectSummaryAsync(Scope.ProjectCode) is null;
+
+        // 换了应用：创建横幅里的默认语种选择回到 zh-CN（同一应用重复刷新不动用户已做的选择）
+        if (!string.Equals(_createDefaultCultureFor, Scope.ProjectCode, StringComparison.Ordinal))
+        {
+            _createDefaultCultureFor = Scope.ProjectCode;
+            _createDefaultCulture = LinguaCultures.DefaultSourceCulture;
+        }
     }
 
     /// <summary>换项目：自动落到该项目的第一个应用（应用下拉随即换成该项目的应用清单）。
@@ -329,7 +370,9 @@
         _creating = true;
         try
         {
-            await Repository.CreateProjectAsync(Scope.ProjectCode);
+            await Repository.CreateProjectAsync(Scope.ProjectCode, _createDefaultCulture);
+            // 这次选择已经用掉：之后（例如项目被删后重建）重新从 zh-CN 起，不沿用上一次的选择
+            _createDefaultCulture = LinguaCultures.DefaultSourceCulture;
             await RefreshLocalStateAsync();
             // 通知词条矩阵 / 术语库 / 导入发布按新配置重载
             Scope.NotifyChanged();

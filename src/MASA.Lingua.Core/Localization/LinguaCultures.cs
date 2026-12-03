@@ -6,7 +6,39 @@ namespace MASA.Lingua.Core.Localization;
 /// <summary>
 /// 语种代码校验异常（供导入接口、管理页面直接展示 Message）。
 /// </summary>
-public sealed class LinguaValidationException(string message) : Exception(message);
+public class LinguaValidationException(string message) : Exception(message);
+
+/// <summary>
+/// 默认语种冲突：创建 / 导入时指定的默认语种与项目现状不相容。
+/// <para>
+/// 默认语种是词条<b>源文案</b>的语种，已有词条的源文案不会随它迁移，所以只有「还没有任何词条」的项目
+/// 才允许在创建 / 导入时指定；项目已存在（或已有词条）且默认语种与指定的不一致时一律拒绝，而不是悄悄忽略或悄悄改掉。
+/// </para>
+/// <para>
+/// 是 <see cref="LinguaValidationException"/> 的子类：管理页面按校验异常直接展示 Message；
+/// HTTP 端点单独捕获它并映射为 409（带 <see cref="CurrentDefaultCulture"/>），其余校验失败仍是 400。
+/// </para>
+/// </summary>
+public sealed class DefaultCultureConflictException(string message, string currentDefaultCulture)
+    : LinguaValidationException(message)
+{
+    /// <summary>项目当前的默认语种。</summary>
+    public string CurrentDefaultCulture { get; } = currentDefaultCulture;
+
+    /// <summary>创建项目时：项目早已存在，且默认语种与这次指定的不一致。</summary>
+    public static DefaultCultureConflictException ForExistingProject(string projectCode, string current, string requested) =>
+        new(
+            $"项目 \"{projectCode}\" 已存在，默认语种是 {current}，与指定的 {requested} 不一致。" +
+            "默认语种是词条源文案的语种，不能通过创建接口修改；如需调整，请在管理后台「词条矩阵 → 更多 → 语种设置」里修改，或去掉 defaultCulture 参数。",
+            current);
+
+    /// <summary>导入时：项目已有词条，不能再改默认语种。</summary>
+    public static DefaultCultureConflictException ForPopulatedProject(string projectCode, string current, string requested) =>
+        new(
+            $"项目 \"{projectCode}\" 已有词条，默认语种是 {current}，不能在导入时改为 {requested}（已有词条的源文案不会随之迁移）。" +
+            "请去掉 defaultCulture 参数，或在管理后台「词条矩阵 → 更多 → 语种设置」里调整默认语种。",
+            current);
+}
 
 /// <summary>
 /// 可选语种（下拉框的一项）：代码 + 本地语言名称 + 英文名称 + 中文名称。

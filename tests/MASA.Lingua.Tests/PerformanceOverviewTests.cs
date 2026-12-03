@@ -136,9 +136,37 @@ public sealed class PerformanceOverviewTests
         Assert.Equal(["zh-CN", "en-US", "ja-JP"], overview.SupportedCultures);
         Assert.NotNull(overview.LastPublishedAt);
         Assert.False(string.IsNullOrEmpty(overview.LastPublishedVersionHash));
+        Assert.True(overview.HasEntries);
 
         // 共享作用域与缺失项目：概览只描述真实存在的项目
         Assert.DoesNotContain(overviews, p => p.Code == "__shared__");
+    }
+
+    [Fact]
+    public async Task GetProjectOverviews_Should_Report_HasEntries_From_The_Projects_Own_Namespaces_Only()
+    {
+        using var h = await CreateHarnessAsync();
+
+        await h.Repo.CreateProjectAsync("perf-has-entries-empty");
+        await h.Repo.CreateProjectAsync("perf-has-entries-filled");
+        await h.Repo.CreateProjectAsync("perf-has-entries-emptied");
+
+        // 共享池里的词条（种子里就有 common）不算项目自己的词条
+        await h.Repo.UpsertEntryAsync("__shared__", "common", "hasEntriesProbe", "探针", null, null, null);
+        // 词条被删光之后项目回到「没有词条」：默认语种又可以在导入时重新指定
+        await h.Repo.UpsertEntryAsync("perf-has-entries-emptied", "ns", "k", "v", null, null, null);
+        Assert.True(await h.Repo.DeleteEntryAsync("perf-has-entries-emptied", "ns", "k"));
+        await h.Repo.UpsertEntryAsync("perf-has-entries-filled", "ns", "key", "源文案", null, null, null);
+
+        var overviews = await h.Repo.GetProjectOverviewsAsync();
+        Assert.False(overviews.Single(p => p.Code == "perf-has-entries-empty").HasEntries);
+        Assert.False(overviews.Single(p => p.Code == "perf-has-entries-emptied").HasEntries);
+        Assert.True(overviews.Single(p => p.Code == "perf-has-entries-filled").HasEntries);
+
+        // 概览带缓存：写入之后必须立刻反映出来
+        await h.Repo.UpsertEntryAsync("perf-has-entries-empty", "ns", "key", "源文案", null, null, null);
+        overviews = await h.Repo.GetProjectOverviewsAsync();
+        Assert.True(overviews.Single(p => p.Code == "perf-has-entries-empty").HasEntries);
     }
 
     // ---------------------------------------------------------------------

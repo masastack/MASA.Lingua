@@ -77,11 +77,33 @@ public partial class Home
     private int _entryCount;
     private int _blockingCount;
 
+    /// <summary>
+    /// 最近一次发布被门禁拦下的报告（null = 没有拦截）。矩阵页就地展示阻断明细与强制发布入口，
+    /// 用户不用再去另一个页面找「那 6 处到底是哪 6 处」。发布成功或切换项目时清空。
+    /// </summary>
+    private PublishCheckReport? _blockedReport;
+
+    /// <summary>
+    /// 当前范围内「会真的阻断发布」的校验问题：按项目发布策略筛出的 Error 规则与术语违规，
+    /// 且只算即将上线的译文（跳过源语种、空译文、状态不进发布文件的译文）。
+    /// <para>
+    /// 与门禁的 <see cref="PublishCheckReport.BlockingIssues"/> 同源同口径——页头那个
+    /// 「阻断问题 N」统计的是全部译文（含不会上线的），数量本来就该不同，别用它对发布结果下判断。
+    /// </para>
+    /// </summary>
+    private List<ValidationIssue> _gateIssues = [];
+
     private MatrixView _view = MatrixView.Entries;
     private bool _showAdd;
     private string _selectedNamespaceCode = "";
     private string _searchKeyword = "";
     private bool _onlyNeedsReview;
+
+    /// <summary>
+    /// 检查报告只显示「会阻断发布」的问题：门禁报几处，这里就列几处。
+    /// 用于从发布失败提示 / 导入与发布页跳过来时直接对着这批问题改。
+    /// </summary>
+    private bool _onlyBlockingIssues;
 
     // ---- 检查报告分页：与矩阵共用每页条数，页序号独立 ----
     private int _reportPageIndex;
@@ -103,6 +125,10 @@ public partial class Home
 
     /// <summary>共享词条影响面的记忆化缓存：(命名空间, Key) → 影响面；随数据重载清空。</summary>
     private readonly Dictionary<(string Namespace, string Key), SharedEntryImpact?> _impactCache = new(LinguaKeys.EntryComparer);
+
+    /// <summary>页面内跳转（发布被拦时把用户带到「导入与发布」的强制发布入口；深链读取 <c>?blocking=1</c>）。</summary>
+    [Inject]
+    private NavigationManager Nav { get; set; } = default!;
 
     private string _newNs = "";
     private string _newKey = "";
@@ -339,6 +365,15 @@ public partial class Home
     protected override async Task OnInitializedAsync()
     {
         Scope.Changed += OnScopeChanged;
+
+        // 从「导入与发布」的阻断提示跳过来时带 ?blocking=1：直接落到检查报告的「会阻断发布」视图，
+        // 省掉「先切页签、再自己找筛选」这一步（那正是用户抱怨找不到的地方）
+        if (IsBlockingDeepLink())
+        {
+            _onlyBlockingIssues = true;
+            _view = MatrixView.Report;
+        }
+
         try
         {
             await ReloadAndCheckAsync();
@@ -348,6 +383,15 @@ public partial class Home
             ShowStatusError($"加载词条数据失败：{ex.Message}");
             Logger.LogError(ex, "Home 初次加载失败");
         }
+    }
+
+    /// <summary>当前 URL 是否带 <c>?blocking=1</c>（只关心这一个参数，其他查询串原样忽略）。</summary>
+    private bool IsBlockingDeepLink()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        return Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query)
+            .TryGetValue("blocking", out var value)
+            && string.Equals(value.ToString(), "1", StringComparison.Ordinal);
     }
 
     protected override void OnDisposing() => Scope.Changed -= OnScopeChanged;
@@ -431,6 +475,9 @@ public partial class Home
         _glossaryCompliance = [];
         _entryCount = 0;
         _blockingCount = 0;
+        _gateIssues = [];
+        _blockedReport = null;
+        _onlyBlockingIssues = false;
         _lede = BuildLede();
         _impactCache.Clear();
         _dirtyRowIds.Clear();
@@ -603,7 +650,9 @@ public partial class Home
         null => string.Empty,
         var culture when CurrentProject is { } project
             => $"将默认语种从 {project.DefaultCulture} 改为 {culture}。词条的「源语言」列、译文缺失时的回退语种、" +
-               "以及新增/导入词条时写入的源文案语种都会随之改变；词条矩阵第一列将改为 " + culture + "。",
+               "以及新增/导入词条时写入的源文案语种都会随之改变；词条矩阵第一列将改为 " + culture + "。" +
+               "注意：已有词条的源文案不会随之迁移，仍是原来的文案（AI 翻译与规则校验都以它为准）；" +
+               "所以最好在项目还没有词条时就定好默认语种（创建项目或首次导入时即可指定）。",
         var culture => $"将默认语种改为 {culture}。"
     };
 
@@ -1281,14 +1330,67 @@ public partial class Home
 
         _projectIssues = all;
 
-        // 阻断级问题：Error 规则 + 术语库违规
+        // 阻断级问题：Error 规则 + 术语库违规（不限是否会上线，页头那个数字的口径）
         _blockingCount = all.Count(i => i.IsBlocking);
+
+        RebuildGateIssues();
+
+        // 阻断明细面板跟着数据走：问题改完了就别再挂着「这 6 处」——只有「问题类」的拦截会随校验消失，
+        // 完成度不足 / 键路径冲突这类结构性拦截没有对应 issue，面板保留不动
+        if (_blockedReport is { BlockingIssues.Count: > 0 } && _gateIssues.Count == 0)
+        {
+            _blockedReport = null;
+        }
 
         ComputeCoverage(_scopeEntries);
         _lede = BuildLede();
 
         // 词条实例刚被就地替换 / 删除：筛选结果里的旧实例也要换掉，报告随之按新的筛选结果派生
         RebuildFilter();
+    }
+
+    /// <summary>
+    /// 重建「会真的阻断发布」的问题列表：与发布门禁同一份判定（<see cref="PublishChecker.IsBlocking"/>）
+    /// 与同一份上线口径（<see cref="PublishChecker.IsLiveTranslation"/>），只保留即将进入发布文件的译文的问题。
+    /// </summary>
+    private void RebuildGateIssues()
+    {
+        if (IsSharedScope || CurrentProject is not { } project)
+        {
+            _gateIssues = [];
+            return;
+        }
+
+        var policy = project.PublishPolicy ?? new PublishPolicy();
+        var defaultCulture = project.DefaultCulture;
+        var list = new List<ValidationIssue>();
+
+        foreach (var entry in _scopeEntries)
+        {
+            if (!_issuesByEntry.TryGetValue(entry.Id, out var issues) || issues.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var issue in issues)
+            {
+                if (!PublishChecker.IsBlocking(issue, policy))
+                {
+                    continue;
+                }
+
+                var value = EntryTranslations.Find(entry, issue.Culture);
+                if (value is null
+                    || !PublishChecker.IsLiveTranslation(policy, issue.Culture, defaultCulture, value.Text, value.Status))
+                {
+                    continue;
+                }
+
+                list.Add(issue);
+            }
+        }
+
+        _gateIssues = list;
     }
 
     /// <summary>矩阵单元格的校验备注：查校验时建好的表，不再在渲染树里重跑校验器。</summary>
@@ -1343,6 +1445,17 @@ public partial class Home
             }
 
             _validationIssues = filtered;
+        }
+
+        if (_onlyBlockingIssues && _validationIssues.Count > 0)
+        {
+            // 只留「会真的阻断发布」的那批：与门禁同源（见 RebuildGateIssues），
+            // 不按规则码现算一遍——策略开关改了以后两边不该出现分歧
+            var blocking = new HashSet<(string Key, string Culture, string Rule)>(
+                _gateIssues.Select(i => (i.EntryKey, i.Culture, i.RuleCode)));
+            _validationIssues = _validationIssues
+                .Where(i => blocking.Contains((i.EntryKey, i.Culture, i.RuleCode)))
+                .ToList();
         }
 
         _reportPageIndex = 0;
@@ -1543,6 +1656,7 @@ public partial class Home
             // 草稿与线上内容完全一致：发布器没有生成新版本（也不再写发布历史），只提示用户
             if (snapshot is null)
             {
+                _blockedReport = null;
                 var hash = _currentProject?.LastPublishedVersionHash;
                 _statusMessage = string.IsNullOrWhiteSpace(hash)
                     ? "草稿与线上内容一致，没有新内容要发布。"
@@ -1558,11 +1672,14 @@ public partial class Home
                 published.LastPublishedVersionHash = snapshot.VersionHash;
             }
 
+            _blockedReport = null;
             _statusMessage = $"发布成功！已生成 App_Data/i18n/{SelectedProjectCode}/*.json（只经 /i18n 分发端点对外，版本指纹: {snapshot.VersionHash}），并已通过 SSE 通知业务端。";
         }
         catch (PublishBlockedException ex)
         {
-            _statusMessage = $"{ex.Message}。请先处理这些问题，或到「导入与发布」页查看检查详情，填写原因后强制发布。";
+            // 门禁拦下是失败，必须走错误样式（给 _statusMessage 赋值会主动清掉错误样式，绿条会让人以为发布成功了）
+            _blockedReport = ex.Report;
+            ShowStatusError($"{ex.Message}。请先处理下列问题，或到「导入与发布」页填写原因后强制发布。");
         }
         finally
         {

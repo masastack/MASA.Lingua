@@ -37,7 +37,7 @@
             @if (_blockingCount > 0)
             {
                 <MChip Small Color="Error" Class="mr-3"
-                       title="Error 级规则（占位符 / 长度 / HTML）与术语库违规；已进入发布的这类译文会被发布门禁拦截（按项目发布策略）">
+                       title="当前筛选范围内全部译文的阻断问题（含不会上线的草稿 / 待复核，也含术语违规）。真正会拦下发布的条数以「检查报告 → 只看会阻断发布的」为准">
                     阻断问题 @_blockingCount
                 </MChip>
             }
@@ -83,6 +83,46 @@
     <MAlert Type="@(_statusIsError ? AlertTypes.Error : AlertTypes.Success)"
             Dense Dismissible Value="true" ValueChanged="@(() => _statusMessage = null)" Class="mb-4" Role="status">
         @_statusMessage
+    </MAlert>
+}
+
+@* 发布被门禁拦下时把「到底哪几处」摆在这里：以前只有一句提示，用户还得自己去另一个页面翻。
+   明细来自发布器返回的报告（与门禁逐条一致），点「在矩阵中定位」直接跳到那一格。
+   加载骨架期间不渲染：那时页面上的数据已经换成了新项目，还挂着旧项目的明细只会误导。 *@
+@if (!_isLoading && _blockedReport is { } blocked && blocked.Blockers.Count > 0)
+{
+    <MAlert Type="@AlertTypes.Error" Dense Class="mb-4" Role="alert">
+        <div class="font-weight-medium mb-1">发布未执行：以下问题拦下了门禁，线上版本没有任何变化</div>
+        <div class="d-flex flex-wrap mb-2">
+            @foreach (var blocker in blocked.Blockers)
+            {
+                <MChip Small Color="Error" Class="mr-2 mb-1">@blocker.Message</MChip>
+            }
+        </div>
+
+        @if (blocked.BlockingIssues.Count > 0)
+        {
+            <ul class="text-body-2 mb-2" aria-label="阻断问题明细">
+                @foreach (var issue in blocked.BlockingIssues.Take(8))
+                {
+                    <li class="mb-1">
+                        <code>@issue.EntryKey</code> · <code>@issue.Culture</code> · @UiText.Rule(issue.RuleCode)
+                        <span class="text-caption text--secondary">@issue.Message</span>
+                        <MButton Small Variant="Text" OnClick="@(() => LocateIssue(issue))">在矩阵中定位</MButton>
+                    </li>
+                }
+                @if (blocked.BlockingIssues.Count > 8)
+                {
+                    <li>……另有 @(blocked.BlockingIssues.Count - 8) 处，见下方「检查报告」。</li>
+                }
+            </ul>
+        }
+
+        <div class="d-flex flex-wrap align-center">
+            <MButton Small Variant="Text" OnClick="ShowBlockingReport">只看会阻断发布的</MButton>
+            <MButton Small Variant="Text" OnClick="@(() => Nav.NavigateTo("import-export"))">到「导入与发布」强制发布</MButton>
+            <MButton Small Variant="Text" OnClick="@(() => _blockedReport = null)">收起</MButton>
+        </div>
     </MAlert>
 }
 
@@ -358,18 +398,44 @@ else
         }
         else
         {
-            <div class="pa-4">
-                <span class="text-caption text--secondary">
-                    @(_validationIssues.Count == 0
-                        ? "当前范围内没有发现问题。"
-                        : $"共 {_validationIssues.Count} 项，来自当前筛选范围内的 {rows.Count} 条词条。")
+            <div class="pa-4 d-flex align-center flex-wrap">
+                <span class="text-caption text--secondary mr-4">
+                    @if (_onlyBlockingIssues)
+                    {
+                        <span>只显示会阻断发布的 @_validationIssues.Count 项（口径与发布门禁一致：只算即将上线的译文，按项目发布策略判定）</span>
+                    }
+                    else
+                    {
+                        <span>
+                            @(_validationIssues.Count == 0
+                                ? "当前范围内没有发现问题。"
+                                : $"共 {_validationIssues.Count} 项，来自当前筛选范围内的 {rows.Count} 条词条。")
+                        </span>
+                    }
                 </span>
+                <MSpacer />
+                <MButtonGroup Dense aria-label="检查报告筛选">
+                    <MButton Color="Primary" Outlined="@_onlyBlockingIssues" OnClick="@(() => OnOnlyBlockingChanged(false))">全部问题</MButton>
+                    <MButton Color="Primary" Outlined="@(!_onlyBlockingIssues)" OnClick="@(() => OnOnlyBlockingChanged(true))"
+                             title="只保留会真的拦下发布的问题：与发布门禁同源同口径">
+                        只看会阻断发布的
+                    </MButton>
+                </MButtonGroup>
             </div>
 
             @if (_validationIssues.Count == 0)
             {
                 <div class="px-4 pb-4">
-                    <MAlert Type="@AlertTypes.Success" Text Dense Class="mb-0">规则与术语库检查全部通过。</MAlert>
+                    @if (_onlyBlockingIssues && _projectIssues.Count > 0)
+                    {
+                        <MAlert Type="@AlertTypes.Success" Text Dense Class="mb-0">
+                            当前范围没有会阻断发布的译文问题。这里其余 @_projectIssues.Count 项都属于不会上线的译文（草稿 / 待复核）或已被发布策略放行。
+                        </MAlert>
+                    }
+                    else
+                    {
+                        <MAlert Type="@AlertTypes.Success" Text Dense Class="mb-0">规则与术语库检查全部通过。</MAlert>
+                    }
                 </div>
             }
             else
@@ -578,6 +644,31 @@ else
     {
         _view = (MatrixView)(value?.ToInt32() ?? (int)MatrixView.Entries);
         return Task.CompletedTask;
+    }
+
+    /// <summary>切换「只看会阻断发布的」：报告在全部问题与门禁口径之间切换，并回到第 1 页。</summary>
+    private void OnOnlyBlockingChanged(bool onlyBlocking)
+    {
+        if (_onlyBlockingIssues == onlyBlocking)
+        {
+            return;
+        }
+
+        _onlyBlockingIssues = onlyBlocking;
+        _reportPageIndex = 0;
+        RefreshFilteredIssues();
+    }
+
+    /// <summary>
+    /// 从发布拦截提示跳到检查报告的阻断视图：同时切到报告页签，用户点完就能看见那几条。
+    /// 只设筛选不切页签的话，点了像没反应（他正停在词条矩阵上）。
+    /// </summary>
+    private void ShowBlockingReport()
+    {
+        _onlyBlockingIssues = true;
+        _view = MatrixView.Report;
+        _reportPageIndex = 0;
+        RefreshFilteredIssues();
     }
 
     private void OnMatrixPageChanged(int page) => GoToPage(page - 1);

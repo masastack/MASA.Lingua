@@ -18,6 +18,7 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - 发布检查新增不阻断的 `Warnings`，在管理后台展示：被发布策略放行的键路径冲突。
 - `LinguaKeys`（`MASA.Lingua.Core`）：命名空间编码与词条 Key 的唯一比较规则（`OrdinalIgnoreCase`；比较器、供数据库查询用的 `Fold`）。`import-json` 会把上传文件内仅大小写不同的重复词条用 `caseDuplicateCount` / `caseDuplicates`（`JsonImportResult.CaseDuplicates` / `CaseDuplicateCount`）报告，`lingua-sync push` 会打印出来。
 - 快照内容格式升到 v2，同时保存每个语种的嵌套**与**扁平产物（`SnapshotContentCodec.Pack` / `UnpackBundles`、`BundleCompiler.FromPublishedBytes(project, culture, nested, flat)`）；发布目录在 `{culture}.json` 旁多一个 `{culture}.flat.json`。旧版本写下的快照与目录仍可读取，见「修复」。
+- **创建 / 导入时直接指定默认语种。** `POST /api/v1/projects/{project}?defaultCulture=` 用该语种作为源文案语种创建新项目（它排在项目语种列表首位），`import-json?defaultCulture=` 则给还没有任何词条的已有项目设定它。两者在值已经一致时都是空操作；项目已有词条或默认语种不同返回 `409`（带当前 `defaultCulture`，不写入任何数据）；语种代码不合法返回 `400`。管理后台遵循同一规则：创建横幅与导入页都有默认语种选择（项目有了词条后只读）；导入页还支持**一次选多个文件**（语种按文件名识别、可手动改），并先导入默认语种的文件。`lingua-sync push --default-culture`（或 `lingua.config.json` 的 `defaultCulture`）随第一个文件提交，并把默认语种的文件排在最前。新增 `DefaultCultureConflictException`（`LinguaValidationException` 的子类）、`ProjectOverview.HasEntries`，以及 `JsonImportResult.DefaultCulture` / `DefaultCultureChanged` / `SourceFilled` / `SourceUnknownEntries`（`import-json` 响应同样返回，`push` 会打印）。
 
 ### 变更
 
@@ -36,9 +37,13 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - `MASA.Lingua.SDK.Maui`：`AddLinguaMaui` 在注册期校验配置——缺 `ProjectCode`、或非空的 `ServerEndpoint` 不是 `http(s)` 绝对地址时抛 `InvalidOperationException`（留空仍是合法的纯离线 / 仅 Seed 模式）。命名 `HttpClient`（`LinguaClient`）新增 30 秒单次请求超时（`LinguaMauiExtensions.DefaultRequestTimeout`），应用可用自己的 `ConfigureHttpClient` 覆盖。
 - `MASA.Lingua.SDK.Maui`：`Seed` 先规范化语种名（`zh-cn` → `zh-CN`）再决定缓存文件名，避免 Android（文件系统区分大小写）与 iOS（默认不区分）的缓存内容分叉。
 - `MASA.Lingua.SDK.Maui` 与 `MASA.Lingua.SDK.MasaBlazor` 的 `net8.0` 目标改为依赖 `Microsoft.Extensions.*` 8.0.x（`Http` 8.0.1、`Localization.Abstractions` 8.0.34、`Hosting.Abstractions` 8.0.1），不再是 10.0.14，.NET 8 应用不会被迫升级整套 `Microsoft.Extensions.*`；`net10.0` 目标不变。Dependabot 已配置忽略这三个包的主版本升级。
+- **升级须知（自定义存储 / 测试替身）：** `IProjectCatalog.CreateProjectAsync`、`IProjectCatalog.CreateProjectIfAbsentAsync` 与 `IEntryCatalog.ImportJsonBundleAsync` 在取消令牌之前新增可选参数 `defaultCulture`，**自定义实现需要补上这个参数**。调用方源码兼容，除非曾把令牌按位置参数传在原来的位置（请改成 `ct: ct`）。`LinguaValidationException` 不再是 `sealed`，`ProjectOverview` 新增 `HasEntries` 属性。
+- 管理后台修改项目默认语种时，确认提示现在会说明：已有词条的源文案**不会**随之迁移。
 
 ### 修复
 
+- **发布被门禁拦下时，词条矩阵页曾把错误提示渲染成绿色的成功样式。** 该页的 `catch (PublishBlockedException)` 用普通提示赋值，而这会主动清掉错误样式，于是「发布被门禁拦截」看起来像发布成功了。现在走错误样式，并就地列出拦截原因与逐条明细（`词条Key · 语种 · 规则 · 说明`，含「在矩阵中定位」），不必再去另一个页面翻。检查报告新增「只看会阻断发布的」筛选，口径与门禁共用 `PublishChecker.IsBlocking` / `IsLiveTranslation`——只算即将上线的译文，按项目发布策略判定；页头的「阻断问题 N」仍统计当前范围内全部译文（含草稿 / 待复核，也含术语违规），两者数量本来就不同。「导入与发布」的阻断明细加了「到词条矩阵处理这 N 处」（落地即 `?blocking=1` 的筛选视图）。
+- **导入顺序不再影响结果：先导入其它语种、后导入默认语种，不会再把之前导入的译文全部标成「待复核」。** 先导入非默认语种时词条的源文案是空的；之后导入默认语种，旧逻辑把「空 → 有值」当成源文案**变更**，于是这些译文被统统标成过期。现在补齐一个原先未知的源文案，只会重置已存的源文案哈希基线（状态不动），并补做之前因源文案未知而延后的校验（占位符 / 长度 / 术语，计入 `flaggedIssues`）；只有改写一个**已知**的源文案才会把译文标成过期。在词条矩阵 / API 里编辑源文案（`UpsertEntryAsync`）与批量写入走同一规则。已被旧逻辑标成待复核的译文仍保持待复核，直到有人复核。
 - **同名的根 Key 与命名空间（例如 Key `Confirm` + 命名空间 `Confirm`）在服务重启、回滚或磁盘恢复之后，客户端取不到它的译文。** 这几条恢复路径都是用嵌套 JSON 重建扁平产物，而嵌套里一个路径只能是值*或*对象，根 Key 因此从扁平产物里消失、ETag 也跟着变。现在两种产物都会持久化（快照 v2、`{culture}.flat.json`）并按字节原样还原，ETag 与之前一致。旧版本写下的快照会在启动时用草稿重编译做一次对账——但只有重编译结果的版本指纹与当初发布的完全一致才会采用，否则按原样还原旧内容并记 Warning。
 - `MASA.Lingua.SDK.AspNetCore`：强类型 `IStringLocalizer<T>` 能为 `IStringLocalizer<Confirm>` 找到命名空间 `Confirm`（命名空间与 Key 的匹配忽略大小写）；缺词仍按小写的类型名前缀上报。
 - `MASA.Lingua.SDK.MasaBlazor`：若服务端仍下发仅大小写不同的 Key（旧版本服务端），它们在不区分大小写的 I18n 缓存里会合并成一条；现在会记一条 Warning，而不是悄悄发生。

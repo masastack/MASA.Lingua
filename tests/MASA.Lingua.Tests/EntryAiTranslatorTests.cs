@@ -119,7 +119,8 @@ public sealed class EntryAiTranslatorTests
             throw new NotSupportedException();
 
         public Task<JsonImportResult> ImportJsonBundleAsync(string projectCode, string culture, ReadOnlyMemory<byte> utf8Json,
-            string defaultNamespace = "", CancellationToken ct = default) => throw new NotSupportedException();
+            string defaultNamespace = "", string? defaultCulture = null, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         public Task<bool> DeleteEntryAsync(string projectCode, string namespaceCode, string key, CancellationToken ct = default) =>
             throw new NotSupportedException();

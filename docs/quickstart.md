@@ -30,15 +30,16 @@ The HTTP port comes from [launchSettings.json](../src/MASA.Lingua.Server/Propert
 ## 2. Create a project
 
 ```bash
-curl -X POST http://localhost:62641/api/v1/projects/demo
-# {"project":"demo","defaultCulture":"zh-CN","created":true,"writeKey":"..."}
+curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
+# {"project":"demo","defaultCulture":"en-US","created":true,"writeKey":"..."}
 ```
 
 - If the server sets `Lingua:Distribution:WriteApiKey`, add `-H "X-Lingua-Key: <that key>"` to the create, import and delete calls (`401` without it, `403` if it does not match). It is a shared deployment key, not the per-project `writeKey` below.
 - Project codes may only contain ASCII letters, digits, `-` and `_` (1–64 characters); anything else is rejected with `400`.
 - Idempotent: creating an existing project returns `200` with `created: false` and changes nothing.
 - `writeKey` (returned only on creation) authenticates missing-key telemetry; save it if you plan to use server-side SDK telemetry.
-- Default cultures: `zh-CN` default, `zh-CN` / `en-US` / `ja-JP` supported. Cultures are extended automatically at import time.
+- `defaultCulture` is the language the entries' **source text** is written in (and the fallback when a translation is missing). The sample below is English, so it is `en-US` here; omit the parameter and it is `zh-CN`. A new project supports the default plus `zh-CN` / `en-US` / `ja-JP`, and cultures are extended automatically at import time.
+- The default can only be chosen while the project has no entries — changing it later in the admin UI does not migrate existing source text, so decide up front. Creating an existing project again with the same value is a no-op; with a different value it returns `409` (plus the current `defaultCulture`) and changes nothing. An unknown culture code is `400`.
 
 ## 3. Import and publish
 
@@ -55,6 +56,8 @@ curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en
 - Omitting `defaultNs` puts keys in the **project root namespace** — they are published as flat top-level keys.
 - Placeholders are named (`{name}`) or positional (`{0}`).
 - The request body is capped at 10 MB (`413` beyond that).
+- **Import order does not matter.** Importing a non-default culture first leaves the entries' source text empty for now (placeholder / length / glossary checks that need the source wait; the response reports `sourceUnknownEntries`). Importing the default culture afterwards fills the source in (`sourceFilled`) **without** marking the translations you already imported as "needs review" — only rewriting a source text that was already known does that. Importing the default culture first is still the better habit, because the other cultures are then validated against the source right away.
+- `import-json` also accepts `defaultCulture` (same rules as above) for a project that exists but is still empty — handy when the create call was made without it.
 
 Verify the published bundle:
 

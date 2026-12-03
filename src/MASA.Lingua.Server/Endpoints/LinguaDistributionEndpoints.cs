@@ -173,14 +173,18 @@ public static class LinguaDistributionEndpoints
             return Results.Ok(new { project = report.ProjectCode, addedCount = added });
         });
 
-        // 4. 项目骨架创建端点：POST /api/v1/projects/{project}
+        // 4. 项目骨架创建端点：POST /api/v1/projects/{project}?defaultCulture=en-US
         // 与批量导入端点配套（import-json 对不存在的项目返回 404），让业务项目接入可以全程脚本化：
         // 创建 → 导入 → 发布 都走 HTTP。幂等：项目已存在时返回 200 且不改动任何配置。
         // 骨架默认值与实体一致：DefaultCulture zh-CN、SupportedCultures zh-CN/en-US/ja-JP、
         // SharedNamespaceCodes ["common"]；语种在导入时按需自动补齐（LinguaCultures.Resolve 校验 + 追加）。
+        // defaultCulture 缺省或留空 = zh-CN；它是词条源文案的语种，建议创建时就定好——已有词条的项目不能再通过接口改它。
+        // 项目已存在时：指定的 defaultCulture 与现有一致 → 200 created:false；不一致 → 409（带现有默认语种，不悄悄忽略也不悄悄改）；
+        // 语种代码写错 → 400（不论项目是否已存在）。
         // 配置了 Lingua:Distribution:WriteApiKey 时走共享密钥门禁（见 RejectUnauthorizedWrite）。
         app.MapPost("/api/v1/projects/{project}", async (
             string project,
+            string? defaultCulture,
             HttpRequest request,
             IOptions<LinguaDistributionOptions> writeGate,
             IProjectCatalog projects,
@@ -207,14 +211,41 @@ public static class LinguaDistributionEndpoints
                 });
             }
 
+            // 默认语种先校验、规范化：写错的语种代码在碰库之前就 400，已存在的项目也一样
+            string? requestedDefault;
+            try
+            {
+                requestedDefault = string.IsNullOrWhiteSpace(defaultCulture) ? null : LinguaCultures.Resolve(defaultCulture);
+            }
+            catch (LinguaValidationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+
             // 只判断存在性并回显默认语种：用摘要查询，不加载词条树
             var existing = await projects.GetProjectSummaryAsync(code, ct);
             if (existing is not null)
             {
+                if (requestedDefault is not null &&
+                    !string.Equals(existing.DefaultCulture, requestedDefault, StringComparison.OrdinalIgnoreCase))
+                {
+                    return DefaultCultureConflict(
+                        DefaultCultureConflictException.ForExistingProject(existing.Code, existing.DefaultCulture, requestedDefault));
+                }
+
                 return Results.Ok(new { project = existing.Code, defaultCulture = existing.DefaultCulture, created = false });
             }
 
-            var result = await projects.CreateProjectIfAbsentAsync(code, ct);
+            ProjectCreationResult result;
+            try
+            {
+                result = await projects.CreateProjectIfAbsentAsync(code, requestedDefault, ct);
+            }
+            catch (DefaultCultureConflictException ex)
+            {
+                // 并发创建时输给了另一个调用方、且对方的默认语种与本次指定的不一致（仓储回读赢家后比较得出）
+                return DefaultCultureConflict(ex);
+            }
 
             // 并发创建同一编码时唯一索引只放行一个：输家拿到的是赢家创建的项目，必须按「已存在」应答（幂等），
             // 且绝不能带写密钥——否则没有创建项目的一方也能拿到上报凭据。
@@ -265,14 +296,18 @@ public static class LinguaDistributionEndpoints
             return Results.Ok(new { project = code, deleted = true });
         });
 
-        // 5. 存量项目 JSON 批量导入端点：POST /api/v1/projects/{project}/import-json?culture=zh-CN&defaultNs=&publish=false
+        // 5. 存量项目 JSON 批量导入端点：POST /api/v1/projects/{project}/import-json?culture=zh-CN&defaultNs=&defaultCulture=&publish=false
         // 导入一律按「已审核」写入（存量文案默认可信）：译文会过占位符 / 长度 / HTML / 术语校验但只统计提示（FlaggedIssues），
         // 违规内容由发布门禁把关；默认不自动发布，publish=true 时导入后立即发布。
         // defaultNs 缺省或留空 = 项目根（顶层扁平 key 发布为 JSON 根级裸 key，客户端按裸 key 直查）。
+        // defaultCulture 缺省或留空 = 不指定；指定时与项目现有默认语种一致则无操作，不一致只有项目还没有任何词条时才会改，
+        // 已有词条 → 409（带现有默认语种）且不写入任何数据；语种代码写错 → 400。
+        // 导入顺序不影响结果：先导入非默认语种、后导入默认语种，已导入的译文不会被标成待复核（见响应的 sourceFilled / sourceUnknownEntries）。
         app.MapPost("/api/v1/projects/{project}/import-json", async (
             string project,
             string culture,
             string? defaultNs,
+            string? defaultCulture,
             bool? publish,
             HttpRequest request,
             IOptions<LinguaDistributionOptions> writeGate,
@@ -304,7 +339,13 @@ public static class LinguaDistributionEndpoints
                     culture,
                     ms.ToArray(),
                     string.IsNullOrWhiteSpace(defaultNs) ? "" : defaultNs,
+                    defaultCulture,
                     ct);
+            }
+            catch (DefaultCultureConflictException ex)
+            {
+                // 必须排在其基类 LinguaValidationException 之前：冲突是 409，其余校验失败才是 400
+                return DefaultCultureConflict(ex);
             }
             catch (LinguaValidationException ex)
             {
@@ -349,6 +390,10 @@ public static class LinguaDistributionEndpoints
                 result.PathConflicts,
                 result.CaseDuplicateCount,
                 result.CaseDuplicates,
+                result.DefaultCulture,
+                result.DefaultCultureChanged,
+                result.SourceFilled,
+                result.SourceUnknownEntries,
                 published,
                 publishBlockedReason
             });
@@ -533,6 +578,13 @@ public static class LinguaDistributionEndpoints
             return Results.NotFound(new { error = ex.Message });
         }
     }
+
+    /// <summary>
+    /// 创建 / 导入时指定的默认语种与项目现状冲突的统一应答：409，带现有默认语种（<c>defaultCulture</c>），
+    /// 让脚本据此判断是该去掉参数、还是该去管理后台的语种设置里调整。
+    /// </summary>
+    private static IResult DefaultCultureConflict(DefaultCultureConflictException ex) =>
+        Results.Conflict(new { error = ex.Message, defaultCulture = ex.CurrentDefaultCulture });
 
     /// <summary>
     /// 写类端点（创建 / 删除 / 导入 / 导出）的可选共享密钥门禁：配置了 Lingua:Distribution:WriteApiKey 时，

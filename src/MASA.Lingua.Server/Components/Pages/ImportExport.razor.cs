@@ -29,8 +29,16 @@ public partial class ImportExport
 
     // _isLoading（加载骨架标记）来自 LinguaPageBase。
 
-    private JsonImportResult? _importResult;
+    /// <summary>已导入完成的结果（按导入顺序）：单文件 / 粘贴导入只有一份，多文件导入每个文件一份。</summary>
+    private List<ImportOutcome> _importOutcomes = [];
+
     private bool _publishAfterImport;
+
+    /// <summary>一份已导入完成的结果：展示名（文件名或「粘贴」）+ 服务端返回。</summary>
+    private sealed record ImportOutcome(string Name, JsonImportResult Result);
+
+    /// <summary>一次导入里的一份内容：展示名 + 语种 + UTF-8 内容，已按导入顺序排好。</summary>
+    private sealed record ImportJob(string Name, string Culture, byte[] Bytes);
 
     private string _jsonText = "{\n  \"checkout\": {\n    \"couponPlaceholder\": \"请输入优惠券码\",\n    \"payNow\": \"立即支付 {amount} 元\"\n  }\n}";
 
@@ -120,9 +128,9 @@ public partial class ImportExport
             return;
         }
 
-        _importResult = null;
+        _importOutcomes = [];
         _statusMessage = null;
-        ClearFile();
+        ClearFiles();
         _forcePublish = false;
         _forceReason = "";
         _policyDrawer = false;
@@ -162,8 +170,14 @@ public partial class ImportExport
                     ? project.DefaultCulture
                     : project.SupportedCultures.FirstOrDefault() ?? "zh-CN");
 
-    /// <summary>文件导入的大小上限。文件内容只留在服务端，不回显进文本框（见 <see cref="_fileBytes"/>）。</summary>
+    /// <summary>单个导入文件的大小上限。文件内容只留在服务端，不回显进文本框（见 <see cref="PendingImportFile"/>）。</summary>
     private const int MaxImportFileBytes = 5 * 1024 * 1024;
+
+    /// <summary>一次最多选几个文件：每个语种一个文件，实际远用不到这么多；上限只是防止误选整个目录。</summary>
+    private const int MaxImportFiles = 30;
+
+    /// <summary>所选文件的总大小上限：文件内容在服务端内存里一直留到导入完成或被清掉，总量要有界。</summary>
+    private const int MaxTotalImportBytes = 30 * 1024 * 1024;
 
     /// <summary>
     /// 文本框粘贴上限（字符）。粘贴的内容失焦时会整段回传服务端，而 SignalR 单条消息有大小上限
@@ -172,45 +186,77 @@ public partial class ImportExport
     private const int PasteMaxChars = 250_000;
 
     /// <summary>
-    /// 已选择文件的内容（UTF-8 字节）。以前读成字符串塞进文本框：最大 5MB 的文本会经 SignalR 整段下发到浏览器，
-    /// 用户再编辑失焦时又整段回传，超过默认 32KB 的接收上限会直接断开电路。现在文件内容只留在服务端，页面只显示文件名与大小。
-    /// 有文件时导入以文件为准；点「改用文本框」清掉。
+    /// 已选择的一个文件。内容（UTF-8 字节）只留在服务端：以前读成字符串塞进文本框，最大 5MB 的文本会经 SignalR
+    /// 整段下发到浏览器，用户再编辑失焦时又整段回传，超过默认 32KB 的接收上限会直接断开电路。
+    /// 现在页面只显示文件名、语种与大小。有文件时导入以文件为准；点「改用文本框」清掉。
     /// </summary>
-    private byte[]? _fileBytes;
+    /// <param name="name">文件名（展示用）。</param>
+    /// <param name="bytes">UTF-8 内容。</param>
+    /// <param name="culture">语种：从文件名识别（见 <see cref="ImportFilePlanner.DetectCulture"/>），识别不出来为 null，由用户在列表里选。</param>
+    private sealed class PendingImportFile(string name, byte[] bytes, string? culture)
+    {
+        public string Name { get; } = name;
 
-    private string? _fileName;
+        public byte[] Bytes { get; } = bytes;
+
+        public string? Culture { get; set; } = culture;
+    }
+
+    /// <summary>已选择的文件（选择顺序）；真正的导入顺序见 <see cref="FilePlan"/>。</summary>
+    private readonly List<PendingImportFile> _pendingFiles = [];
 
     /// <summary>InputFile 的重建键：清掉已选文件时换键，强制浏览器端的文件选择框一并复位。</summary>
     private int _fileInputKey;
 
-    private async Task OnFileSelectedAsync(InputFileChangeEventArgs e)
+    /// <summary>
+    /// 选择文件（可多选）：读成 UTF-8 字节留在服务端，语种取自文件名。重新选择会替换上一次的选择，与原生文件框一致。
+    /// </summary>
+    private async Task OnFilesSelectedAsync(InputFileChangeEventArgs e)
     {
-        var file = e.File;
+        IReadOnlyList<IBrowserFile> picked;
         try
         {
-            await using var stream = file.OpenReadStream(maxAllowedSize: MaxImportFileBytes);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            _fileBytes = Encoding.UTF8.GetBytes(await reader.ReadToEndAsync());
-            _fileName = file.Name;
+            picked = e.GetMultipleFiles(MaxImportFiles);
+        }
+        catch (InvalidOperationException)
+        {
+            // 选的文件数超过上限：GetMultipleFiles 会抛，不接住会让整个电路报错
+            ClearFiles();
+            ShowStatusError($"一次最多选择 {MaxImportFiles} 个文件，每个语种一个文件即可。");
+            return;
+        }
+
+        var loaded = new List<PendingImportFile>(picked.Count);
+        var totalBytes = 0;
+        try
+        {
+            foreach (var file in picked)
+            {
+                await using var stream = file.OpenReadStream(maxAllowedSize: MaxImportFileBytes);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var bytes = Encoding.UTF8.GetBytes(await reader.ReadToEndAsync());
+
+                totalBytes += bytes.Length;
+                if (totalBytes > MaxTotalImportBytes)
+                {
+                    throw new IOException($"所选文件合计超过 {MaxTotalImportBytes / 1024 / 1024} MB，请分批导入。");
+                }
+
+                // 文件名里带语种时自动识别（如 en-US.json、app.zh-CN.json），识别不出来留空由用户选
+                loaded.Add(new PendingImportFile(file.Name, bytes, ImportFilePlanner.DetectCulture(file.Name)));
+            }
         }
         catch (IOException ex)
         {
             // 超过大小上限等：OpenReadStream / 读取抛出的 IOException 不接住会让整个电路报错
-            ClearFile();
+            ClearFiles();
             ShowStatusError($"读取文件失败：{ex.Message}");
             return;
         }
 
-        // 文件名里带语种时自动选中（如 en-US.json、app.zh-CN.json）：去掉扩展名后取最后一个点分段再规范化
-        //（app.zh-CN → zh-CN；单段文件名如 en-US.json 取自身）。
-        // 合法性判定与校验同一口径（ICU 预定义文化），不看目录枚举结果——否则 zh-CN.json 这种最常见的文件名会被忽略。
-        var stem = Path.GetFileNameWithoutExtension(file.Name);
-        var candidate = stem.Contains('.') ? stem[(stem.LastIndexOf('.') + 1)..] : stem;
-        if (LinguaCultures.Normalize(candidate) is { } normalized && LinguaCultures.IsKnownCulture(normalized))
-        {
-            _importCulture = normalized;
-        }
-
+        _pendingFiles.Clear();
+        _pendingFiles.AddRange(loaded);
+        _importOutcomes = [];
         _statusMessage = null;
     }
 
@@ -223,41 +269,224 @@ public partial class ImportExport
         }
 
         _importCulture = culture;
-        _importResult = null;
+        _importOutcomes = [];
         _statusMessage = null;
     }
 
-    private void ClearFile()
+    /// <summary>
+    /// 默认语种下拉（项目还没有词条时才能改）：选中即用。
+    /// 导入语种（粘贴导入）如果一直跟着默认语种、没被用户改过，就跟着换——最常见的下一步就是导入默认语种的文件。
+    /// </summary>
+    private void OnImportDefaultCultureChanged(string culture)
     {
-        _fileBytes = null;
-        _fileName = null;
+        if (string.IsNullOrWhiteSpace(culture))
+        {
+            return;
+        }
+
+        if (string.Equals(_importCulture, _importDefaultCulture, StringComparison.OrdinalIgnoreCase))
+        {
+            _importCulture = culture;
+        }
+
+        _importDefaultCulture = culture;
+        _importOutcomes = [];
+        _statusMessage = null;
+    }
+
+    /// <summary>列表里改某个文件的语种（文件名识别不出来，或识别错了）。</summary>
+    private void OnFileCultureChanged(PendingImportFile file, string culture)
+    {
+        if (string.IsNullOrWhiteSpace(culture))
+        {
+            return;
+        }
+
+        file.Culture = culture;
+        _importOutcomes = [];
+        _statusMessage = null;
+    }
+
+    private void RemoveFile(PendingImportFile file)
+    {
+        if (_pendingFiles.Remove(file))
+        {
+            // 列表以页面状态为准：让浏览器端的文件选择框一并复位，否则它还显示着原来那批文件，
+            // 用户再选同一批文件（比如改完内容重选）时浏览器认为没有变化、不会触发 change
+            _fileInputKey++;
+        }
+
+        _statusMessage = null;
+    }
+
+    /// <summary>清掉所有已选文件（改用文本框 / 切换项目 / 导入完成后释放内存）。</summary>
+    private void ClearFiles()
+    {
+        _pendingFiles.Clear();
         _fileInputKey++;
     }
 
     private static string FormatSize(int bytes) =>
         bytes >= 1024 * 1024 ? $"{bytes / 1024d / 1024d:0.#} MB" : $"{Math.Max(1, bytes / 1024)} KB";
 
+    /// <summary>
+    /// 导入时实际生效的默认语种：项目已有词条就是项目当前的默认语种（只读）；
+    /// 还没有词条则是用户在导入页选的 <see cref="_importDefaultCulture"/>，会随第一次导入一起写入项目。
+    /// </summary>
+    private string EffectiveDefaultCulture =>
+        Project is { HasEntries: true } project ? project.DefaultCulture : _importDefaultCulture;
+
+    /// <summary>
+    /// 导入页「默认语种」下拉的当前值。切换项目时重置为项目的默认语种；
+    /// 项目还没有词条时用户的选择在保存策略 / 失败重试等刷新里保留，有词条后一律以项目为准。
+    /// </summary>
+    private string _importDefaultCulture = LinguaCultures.DefaultSourceCulture;
+
+    /// <summary>当前选择文件的导入计划（顺序 + 需先解决的问题），随选择与语种改动即时重算（最多 30 项，开销可忽略）。</summary>
+    private ImportPlan FilePlan => ImportFilePlanner.Plan(
+        [.. _pendingFiles.Select(f => new ImportFileInfo(f.Name, f.Culture))],
+        EffectiveDefaultCulture);
+
+    /// <summary>按导入顺序列出已选文件（含 1 起始的序号）：默认语种的文件在最前。</summary>
+    private IEnumerable<(PendingImportFile File, int Position)> OrderedPendingFiles =>
+        FilePlan.Order.Select((index, position) => (_pendingFiles[index], position + 1));
+
+    private bool IsDefaultFile(PendingImportFile file) =>
+        string.Equals(file.Culture, EffectiveDefaultCulture, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>「导入」按钮能否提交：选了文件就必须语种齐全且不重复；没选文件走文本框，内容为空时点了也只是无事发生。</summary>
+    private bool CanSubmitImport => _pendingFiles.Count == 0 || FilePlan.CanImport;
+
+    /// <summary>
+    /// 项目还没有词条、而这次导入不含默认语种的内容时的提示：源文案暂时为空，校验会延后到补导入默认语种时。
+    /// 已有词条的项目默认语种的文案多半已在库里，不提示。
+    /// </summary>
+    private string? SourceMissingHint
+    {
+        get
+        {
+            if (Project is not { HasEntries: false })
+            {
+                return null;
+            }
+
+            var includesDefault = _pendingFiles.Count > 0
+                ? FilePlan.IncludesDefaultCulture
+                : string.Equals(_importCulture, _importDefaultCulture, StringComparison.OrdinalIgnoreCase);
+            if (includesDefault)
+            {
+                return null;
+            }
+
+            return $"这次导入不含默认语种 {_importDefaultCulture} 的内容：词条的源文案暂时为空，占位符 / 长度 / 术语校验要等补导入 {_importDefaultCulture} 之后才会进行；" +
+                   "补导入时已导入的译文保持「已审核」，不会被标成待复核，先导入哪个语种都可以。" +
+                   $"如果源语言其实不是 {_importDefaultCulture}，请先在上方改默认语种。";
+        }
+    }
+
+    /// <summary>按导入顺序整理出要提交的内容：选了文件按计划顺序，否则是文本框里的 JSON。没有可导入内容返回空列表。</summary>
+    private List<ImportJob> BuildImportJobs()
+    {
+        if (_pendingFiles.Count > 0)
+        {
+            var plan = FilePlan;
+            return plan.CanImport
+                ? [.. plan.Order.Select(i => new ImportJob(_pendingFiles[i].Name, _pendingFiles[i].Culture!, _pendingFiles[i].Bytes))]
+                : [];
+        }
+
+        return string.IsNullOrWhiteSpace(_jsonText)
+            ? []
+            : [new ImportJob("粘贴的 JSON", _importCulture, Encoding.UTF8.GetBytes(_jsonText))];
+    }
+
+    /// <summary>
+    /// 导入：选了文件按计划顺序（默认语种在最前）逐个导入，否则导入文本框里的 JSON。
+    /// <para>
+    /// 每个文件是一次独立的服务端导入（各自一次提交）：中途某个文件失败就停下，已导入的保留、
+    /// 失败的与之后的留在列表里，修正后可直接再导入；全部成功后才按「导入后立即发布」发布一次。
+    /// 顺序不再影响结果（服务端会在补齐源文案时只重置基线、不把已导入的译文标成待复核），
+    /// 默认语种排最前只是让其它语种导入时就能用源文案做校验。
+    /// </para>
+    /// </summary>
     private async Task ImportJsonAsync()
     {
         var project = Project;
-        var bytes = _fileBytes ?? (string.IsNullOrWhiteSpace(_jsonText) ? null : Encoding.UTF8.GetBytes(_jsonText));
-        if (project is null || bytes is null)
+        var jobs = BuildImportJobs();
+        if (project is null || jobs.Count == 0)
         {
             return;
         }
 
         _isBusy = true;
+        _statusMessage = null;
+        _importOutcomes = [];
+        var outcomes = new List<ImportOutcome>();
+        var allImported = false;
+        var shouldReload = false;
         try
         {
-            _importResult = await Repository.ImportJsonBundleAsync(project.Code, _importCulture, bytes);
-            _importCulture = _importResult.Culture;
-            _statusMessage = null;
-
-            if (_publishAfterImport)
+            // 默认语种只随第一份内容提交：之后项目已经有词条，服务端会把相同值当空操作，也没必要再带。
+            // 第一份失败（服务端零写入）时不清掉它，重试时会再带上。
+            string? defaultCulture = project.HasEntries ? null : EffectiveDefaultCulture;
+            try
             {
+                foreach (var job in jobs)
+                {
+                    var result = await Repository.ImportJsonBundleAsync(
+                        project.Code, job.Culture, job.Bytes, defaultCulture: defaultCulture);
+                    outcomes.Add(new ImportOutcome(job.Name, result));
+                    defaultCulture = null;
+                }
+
+                allImported = true;
+            }
+            catch (DefaultCultureConflictException ex)
+            {
+                // 并发：页面打开后别处已经给这个项目导入了词条。服务端零写入；刷新让默认语种变成只读的当前值
+                shouldReload = true;
+                ShowStatusError(
+                    $"项目已有词条，默认语种是 {ex.CurrentDefaultCulture}，不能在导入时改为 {defaultCulture}（已有词条的源文案不会随之迁移）。" +
+                    "页面已刷新为当前默认语种，请确认后重新导入；如需调整默认语种，请到「词条矩阵 → 更多 → 语种设置」。");
+            }
+            catch (LinguaValidationException ex)
+            {
+                ShowStatusError(ImportFailureMessage(jobs, outcomes.Count, ex.Message));
+            }
+            catch (System.Text.Json.JsonException ex)
+            {
+                ShowStatusError(ImportFailureMessage(jobs, outcomes.Count, $"不是合法的 JSON：{ex.Message}"));
+            }
+
+            _importOutcomes = outcomes;
+            if (outcomes.Count == 0 && !shouldReload)
+            {
+                return; // 第一份就失败：服务端零写入，页面状态保持原样供修改后重试
+            }
+
+            // 文件来源：成功的从列表里拿掉（失败的与之后的留着重试），并复位浏览器端的文件选择框；
+            // 全部成功时列表清空，文件内容也随之从服务端内存释放。
+            if (_pendingFiles.Count > 0)
+            {
+                var imported = outcomes.Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
+                if (_pendingFiles.RemoveAll(f => imported.Contains(f.Name)) > 0)
+                {
+                    _fileInputKey++;
+                }
+            }
+            else if (outcomes.Count > 0)
+            {
+                _importCulture = outcomes[^1].Result.Culture;
+            }
+
+            if (allImported && _publishAfterImport)
+            {
+                var cultures = string.Join("、", outcomes.Select(o => o.Result.Culture));
                 try
                 {
-                    await Publisher.PublishProjectAsync(project.Code, $"导入 {_importCulture}.json 后发布");
+                    await Publisher.PublishProjectAsync(
+                        project.Code,
+                        outcomes.Count == 1 ? $"导入 {cultures}.json 后发布" : $"导入 {cultures} 共 {outcomes.Count} 个文件后发布");
                 }
                 catch (PublishBlockedException ex)
                 {
@@ -265,25 +494,33 @@ public partial class ImportExport
                 }
             }
 
-            // 导入可能新增了语种：重新读取项目，让语种切换器、发布检查与预览同步
-            _previewCulture = _importCulture;
+            // 导入可能新增了语种、写入了默认语种：重新读取项目，让语种切换器、发布检查与预览同步
+            if (outcomes.Count > 0)
+            {
+                _previewCulture = outcomes[0].Result.Culture;
+            }
+
             _previewLoaded = false;
             await ReloadAsync(resetCultures: false);
-        }
-        catch (LinguaValidationException ex)
-        {
-            _importResult = null;
-            ShowStatusError(ex.Message);
-        }
-        catch (System.Text.Json.JsonException ex)
-        {
-            _importResult = null;
-            ShowStatusError($"不是合法的 JSON：{ex.Message}");
         }
         finally
         {
             _isBusy = false;
         }
+    }
+
+    /// <summary>多文件导入中途失败的提示：说明是哪个文件、已导入了几个、后面的没有导入。</summary>
+    private static string ImportFailureMessage(IReadOnlyList<ImportJob> jobs, int importedCount, string reason)
+    {
+        if (jobs.Count == 1)
+        {
+            return reason;
+        }
+
+        var failed = jobs[importedCount];
+        var remaining = jobs.Count - importedCount - 1;
+        return $"导入「{failed.Name}」（{failed.Culture}）失败：{reason}" +
+               $"已成功导入 {importedCount} 个文件，失败的文件{(remaining > 0 ? $"与之后的 {remaining} 个文件" : "")}没有导入，修正后可再次点击导入。";
     }
 
     private async Task SelectPreviewAsync(string culture)
@@ -432,6 +669,11 @@ public partial class ImportExport
                 : [.. project.SupportedCultures, project.DefaultCulture];
             _importCulture = importCulture;
             _previewCulture = previewCulture;
+            // 导入页「默认语种」下拉：切换项目 / 项目已有词条时以项目为准；项目还没有词条时保留用户刚选的值
+            // （保存策略、导入失败后的刷新不该把它冲掉）。
+            _importDefaultCulture = project is { HasEntries: false } && !resetCultures
+                ? _importDefaultCulture
+                : project?.DefaultCulture ?? _importDefaultCulture;
             _history = history.Items;
             _historyTotalCount = history.TotalCount;
             _adoption = adoption;
