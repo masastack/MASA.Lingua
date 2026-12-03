@@ -49,6 +49,32 @@ public static class PublishChecker
     /// <summary>键路径冲突在门禁摘要里最多逐条列出多少处；超出部分汇总成一条，避免摘要被极端数据撑爆。</summary>
     public const int PathConflictReportLimit = 5;
 
+    /// <summary>
+    /// 一处校验问题会不会阻断发布（只看发布策略，不看它是否真的会上线）。
+    /// <para>
+    /// 门禁检查与词条矩阵的「会阻断发布的」筛选必须共用这一份判定：内联在两边各写一遍，
+    /// 策略开关一改就会出现「页面说没问题、发布却被拦」这种无从解释的分歧。
+    /// </para>
+    /// </summary>
+    public static bool IsBlocking(ValidationIssue issue, PublishPolicy policy) =>
+        issue.RuleCode.StartsWith("GLOSSARY_", StringComparison.Ordinal)
+            ? policy.BlockOnGlossaryViolations
+            : policy.BlockOnErrors && issue.Severity == IssueSeverity.Error;
+
+    /// <summary>
+    /// 这条译文会不会进入发布文件——门禁只检查「即将上线」的内容，页面上的阻断明细必须用同一口径，
+    /// 否则草稿 / 待复核里的同类问题会让两边的数量对不上。
+    /// </summary>
+    public static bool IsLiveTranslation(
+        PublishPolicy policy,
+        string culture,
+        string defaultCulture,
+        string? text,
+        TranslationStatus status) =>
+        !string.Equals(culture, defaultCulture, StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(text)
+        && policy.Includes(status);
+
     /// <param name="namespaces">项目自有命名空间 + 项目继承的共享命名空间（词条全集，共享在前项目在后，与发布图层顺序一致）。</param>
     /// <param name="glossary">生效术语（全局 + 项目覆盖）。</param>
     public static PublishCheckReport Check(
@@ -111,10 +137,10 @@ public static class PublishChecker
                     continue;
                 }
 
+
                 foreach (var issue in Validator.ValidateEntry(entry, culture, tr.Text, glossaryList))
                 {
-                    var isGlossary = issue.RuleCode.StartsWith("GLOSSARY_", StringComparison.Ordinal);
-                    if (isGlossary ? policy.BlockOnGlossaryViolations : (policy.BlockOnErrors && issue.Severity == IssueSeverity.Error))
+                    if (IsBlocking(issue, policy))
                     {
                         issues.Add(issue);
                     }

@@ -85,9 +85,9 @@ flowchart LR
 | `GET /api/v1/projects/{project}/glossary` | 生效术语库（全局 + 项目），带 ETag。 |
 | `GET /api/v1/projects/{project}/export-zip` | **当前编辑状态**（含未发布草稿）的全部语种。 |
 | `GET /api/v1/stream?project={project}` | SSE：发布/回滚事件，15s 心跳，`retry: 3000`，`Last-Event-ID` 补发各项目最近一次发布。 |
-| `POST /api/v1/projects/{project}` | 幂等创建项目骨架；新建时返回写密钥。 |
+| `POST /api/v1/projects/{project}` | 幂等创建项目骨架；新建时返回写密钥。可选 `?defaultCulture=` 指定新项目的源文案语种（项目已存在且默认语种不同 → `409` 并带当前默认语种；语种代码不合法 → `400`）。 |
 | `DELETE /api/v1/projects/{project}` | 级联删除（词条、术语、发布历史），同时清除该项目的内存发布缓存与磁盘发布产物。 |
-| `POST /api/v1/projects/{project}/import-json` | 草稿导入（`publish=true` 时立即发布）；上限 10MB。 |
+| `POST /api/v1/projects/{project}/import-json` | 草稿导入（`publish=true` 时立即发布）；上限 10MB。导入顺序不影响结果（先导非默认语种、后补默认语种，已导入的译文不会被标成「待复核」）。可选 `defaultCulture` 只在项目还没有词条时生效（否则 `409`，不写入任何数据）。 |
 | `POST /api/v1/telemetry/missing-keys` | 缺词上报；需项目写密钥（`X-Lingua-Key`）；仅服务端 SDK。 |
 
 **访问策略**：读端点永远匿名。写类端点（创建 / 删除项目、`import-json`、`export-zip`）默认匿名——预期部署在受控网段内。作为纵深防御，可配置 `Lingua:Distribution:WriteApiKey`（用足够长的随机串，经环境变量注入，不要提交进仓库）：配置后这四个端点必须携带匹配的 `X-Lingua-Key` 请求头（缺失 `401`、不匹配 `403`）。这把共享密钥与缺词上报用的「项目写密钥」是两回事。管理后台的「下载全语种 ZIP」不受影响——它走受 SSO 保护的 `GET /admin/projects/{project}/export-zip`。项目编码（PM Identity）同时是发布产物的目录名，因此只允许 ASCII 字母、数字、`-`、`_`（1–64 位），其余一律 `400`。

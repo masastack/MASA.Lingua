@@ -162,6 +162,8 @@ body > .boot-splash:not(:first-child) { display: none; }
 .lingua-filter-ns { max-width: 200px; }
 .lingua-page-size { max-width: 132px; }
 .lingua-preview-culture { max-width: 160px; }
+/* 横幅 / 表单行里的语种选择器（可搜索的 MAutocomplete 默认会撑满整行）：给个宽度范围，窄屏仍可收缩到整行 */
+.lingua-culture-field { flex: 0 1 320px; min-width: 200px; max-width: 100%; }
 
 /* 语种完成度行：语种名一列固定宽（与进度值列一起把堆叠条夹在中间），窄屏换行时不挤压 */
 .lingua-lang-cell { min-width: 200px; max-width: 260px; margin-right: 16px; }

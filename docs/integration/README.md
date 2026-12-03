@@ -77,6 +77,10 @@
 
 - 项目配置的初始化有两条路：PM 里已有、Lingua 里还没有配置的应用，在管理后台选中后点「创建多语言配置」；
   或者全程脚本化 `POST /api/v1/projects/{项目}`（幂等创建骨架，新建时返回生成的写密钥）→ 导入 → 发布。
+- **默认语种在创建时就定好**：它是词条**源文案**所用的语种（也是译文缺失时的回退语种）。脚本里用
+  `POST /api/v1/projects/{项目}?defaultCulture=en-US`，管理后台创建横幅里有同样的「默认语种」选择；不指定就是 `zh-CN`。
+  项目一旦有了词条就不能再通过创建 / 导入接口改它（已有词条的源文案不会随之迁移，要改请到「词条矩阵 → 更多 → 语种设置」），
+  所以源语言不是中文的项目一开始就要指定。
 - 业务端只需要知道**项目编码**（例如内置示例 `auth-web-staging`）和 **Lingua 服务地址**。
 - 业务端代码里**没有**语种列表和默认语种的配置项。平台启用了哪些语种、默认语种是什么，由
   `GET /api/v1/projects/{项目}/manifest` 告诉客户端。
@@ -94,10 +98,10 @@ GET {服务地址}/api/v1/projects/{项目}/manifest          # 版本指纹 + �
 GET {服务地址}/api/v1/projects/{项目}/glossary          # 生效术语库（全局 + 项目，同名项目覆盖；带 ETag）
 GET {服务地址}/api/v1/projects/{项目}/export-zip        # 导出**当前编辑状态**（含未发布草稿）的全部语种 zip，支持 ?format=flat
 GET {服务地址}/api/v1/stream?project={项目}             # SSE：发布 / 回滚时推送，15s 心跳，retry: 3000
-POST {服务地址}/api/v1/projects/{项目}                  # 幂等创建项目骨架；新建返回写密钥，已存在则 200 不改配置
+POST {服务地址}/api/v1/projects/{项目}?defaultCulture=  # 幂等创建项目骨架；新建返回写密钥，已存在则 200 不改配置；defaultCulture 可选（见下）
 DELETE {服务地址}/api/v1/projects/{项目}                # 删除项目（词条/术语/发布历史级联清除；服务端的发布缓存与磁盘产物一并清理，同名重建后需重新发布才有 manifest）
 POST {服务地址}/api/v1/telemetry/missing-keys           # 缺失词条上报，请求体 { projectCode, culture, items }；需写密钥（仅服务端 SDK）
-POST {服务地址}/api/v1/projects/{项目}/import-json?culture=&defaultNs=&publish=   # 导入草稿，publish=true 时立即发布；请求体上限 10MB，超限 413
+POST {服务地址}/api/v1/projects/{项目}/import-json?culture=&defaultNs=&defaultCulture=&publish=   # 导入草稿，publish=true 时立即发布；请求体上限 10MB，超限 413
 ```
 
 > `export-zip` 与 `manifest` / `{culture}.json` 的数据来源不同：前者取数据库**当下的编辑状态**（管理员显式导出，
@@ -106,6 +110,16 @@ POST {服务地址}/api/v1/projects/{项目}/import-json?culture=&defaultNs=&pub
 >
 > `import-json` 的 `defaultNs` **不传或留空 = 项目根命名空间**（顶层扁平 key 发布成 JSON 根级裸 key）。
 > 只有 `lingua-sync push` 这个 CLI 包了一层「默认 `common`」的便捷值，直接调 HTTP 端点时没有那个默认值。
+>
+> **`defaultCulture`（创建与导入两个端点都有，可选）**：缺省 = 不指定，保持项目现有默认语种（新建项目是 `zh-CN`）。
+> 指定时与现有默认语种相同是空操作；不同则只有项目**还没有任何词条**时才会改（创建时直接建成该默认语种，且它排在语种列表首位；
+> 导入时随这次导入一起生效，并把它补进语种列表）。项目已有词条 → `409`，响应体带当前的 `defaultCulture`，**本次不写入任何数据**；
+> 语种代码写错（ICU 不认识）→ `400`。共享命名空间的词条不算项目自己的词条。
+>
+> **导入顺序不影响结果**：先导入非默认语种时，这些词条的源文案暂时为空（源未知），占位符 / 长度 / 术语校验要等源文案补齐后才能做；
+> 之后导入默认语种补齐源文案，已导入的译文只对齐源文案基线，**不会**被标成「待复核」（只有改写一个已知的源文案才会）。
+> 响应里的 `sourceFilled`（本次补齐了源文案的词条数）、`sourceUnknownEntries`（本次涉及的词条里仍没有源文案的数量，大于 0 时请补导入默认语种）、
+> `defaultCulture` / `defaultCultureChanged` 描述这一过程；补齐后才发现的校验问题会计入 `flaggedIssues`。仍建议先导入默认语种，其它语种导入时就能立刻校验。
 
 缓存约定：所有分发响应都是**强 ETag + `no-cache`**（发布产物公开，允许共享缓存存副本）。客户端每次都要带
 `If-None-Match` 重新校验，未变时是 304；这样「发布完成」与「客户端看到新文案」之间没有额外延迟。

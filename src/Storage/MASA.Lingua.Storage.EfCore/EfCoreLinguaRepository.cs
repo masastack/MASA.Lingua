@@ -140,7 +140,9 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 p.SupportedCultures,
                 p.PublishPolicy,
                 p.LastPublishedAt,
-                p.LastPublishedVersionHash))
+                p.LastPublishedVersionHash,
+                // 项目自有命名空间下有没有任何词条：同一条查询里的 EXISTS 子查询，不加载词条（共享命名空间不属于项目）
+                p.Namespaces.Any(n => n.Entries.Any())))
             .ToListAsync(ct);
         _overviewCache = new DataCache<ProjectOverview>(version, DateTimeOffset.UtcNow, data);
         return CloneOverviews(data);
@@ -257,14 +259,27 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             .FirstOrDefaultAsync(p => p.Code == projectCode, ct);
     }
 
-    public async Task<Project> CreateProjectAsync(string projectCode, CancellationToken ct = default) =>
-        (await CreateProjectIfAbsentAsync(projectCode, ct)).Project;
+    public async Task<Project> CreateProjectAsync(
+        string projectCode, string? defaultCulture = null, CancellationToken ct = default) =>
+        (await CreateProjectIfAbsentAsync(projectCode, defaultCulture, ct)).Project;
 
-    public async Task<ProjectCreationResult> CreateProjectIfAbsentAsync(string projectCode, CancellationToken ct = default)
+    public async Task<ProjectCreationResult> CreateProjectIfAbsentAsync(
+        string projectCode, string? defaultCulture = null, CancellationToken ct = default)
     {
         // 编码会用作发布产物目录名（App_Data/i18n/{code}）参与磁盘路径：HTTP 端点与管理后台共用这一入口，
         // 统一在这里拒绝路径穿越写法（/ \ .. 等只可能是恶意构造——PM Identity 不会包含这些字符）
         projectCode = LinguaProjectCodes.EnsureValid(projectCode);
+
+        // 实体默认值即骨架形状：DefaultCulture zh-CN、SupportedCultures zh-CN/en-US/ja-JP、
+        // SharedNamespaceCodes ["common"]。项目元数据（名称、描述等）不在本地存储，一律以 PM 为准。
+        // 写密钥随创建一并生成：缺词上报端点只接受携带密钥的请求，没有「密钥后补」的匿名窗口期。
+        var project = new Project { Code = projectCode, WriteKey = WriteKeys.Generate() };
+
+        // 指定了默认语种就先校验、规范化（zh-cn / en_US 之类的写法映射回标准写法）：非法代码在碰库之前拒绝，
+        // 不管项目是否已存在，调用方得到的校验结果一致
+        var requestedDefault = string.IsNullOrWhiteSpace(defaultCulture)
+            ? null
+            : LinguaCultures.Resolve(defaultCulture, project.SupportedCultures);
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
@@ -277,13 +292,21 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             .FirstOrDefaultAsync(p => p.Code == projectCode, ct);
         if (existing is not null)
         {
+            EnsureRequestedDefaultMatches(existing, requestedDefault);
             return new ProjectCreationResult(existing, Created: false);
         }
 
-        // 实体默认值即骨架形状：DefaultCulture zh-CN、SupportedCultures zh-CN/en-US/ja-JP、
-        // SharedNamespaceCodes ["common"]。项目元数据（名称、描述等）不在本地存储，一律以 PM 为准。
-        // 写密钥随创建一并生成：缺词上报端点只接受携带密钥的请求，没有「密钥后补」的匿名窗口期。
-        var project = new Project { Code = projectCode, WriteKey = WriteKeys.Generate() };
+        if (requestedDefault is not null)
+        {
+            // 默认语种是源文案语种：排在语种列表首位（矩阵里源语种列最先），并保证列表包含它
+            project.DefaultCulture = requestedDefault;
+            project.SupportedCultures =
+            [
+                requestedDefault,
+                .. project.SupportedCultures.Where(c => !string.Equals(c, requestedDefault, StringComparison.OrdinalIgnoreCase))
+            ];
+        }
+
         db.Projects.Add(project);
 
         try
@@ -309,11 +332,26 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 throw;
             }
 
-            // 输掉创建竞争：这一行不是本调用方创建的，Created = false（调用方据此不返回写密钥）
+            // 输掉创建竞争：这一行不是本调用方创建的，Created = false（调用方据此不返回写密钥）；
+            // 赢家的默认语种与本调用方指定的不一致时同样拒绝，而不是让调用方以为按自己指定的默认语种创建成功了
+            EnsureRequestedDefaultMatches(raced, requestedDefault);
             return new ProjectCreationResult(raced, Created: false);
         }
 
         return new ProjectCreationResult(project, Created: true);
+    }
+
+    /// <summary>
+    /// 创建项目时显式指定了默认语种、而项目早已存在：默认语种必须与现状一致（忽略大小写），否则拒绝——
+    /// 不能悄悄忽略（调用方会以为按自己指定的默认语种建好了），更不能悄悄改掉（已有词条的源文案不会随之迁移）。
+    /// </summary>
+    private static void EnsureRequestedDefaultMatches(Project existing, string? requestedDefault)
+    {
+        if (requestedDefault is not null &&
+            !string.Equals(existing.DefaultCulture, requestedDefault, StringComparison.OrdinalIgnoreCase))
+        {
+            throw DefaultCultureConflictException.ForExistingProject(existing.Code, existing.DefaultCulture, requestedDefault);
+        }
     }
 
     public async Task<string?> RegenerateWriteKeyAsync(Guid projectId, CancellationToken ct = default)
@@ -493,7 +531,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             : await db.TranslationEntries
                 .Include(e => e.Translations)
                 .FirstOrDefaultAsync(e => e.NamespaceId == ns.Id && e.Key.ToLower() == LinguaKeys.Fold(key), ct);
-        var sourceChanged = false;
+        var sourceChange = SourceChange.None;
         if (entry is null)
         {
             entry = new TranslationEntry
@@ -512,7 +550,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         {
             if (!string.IsNullOrWhiteSpace(sourceText))
             {
-                sourceChanged = !string.Equals(entry.SourceText, sourceText, StringComparison.Ordinal);
+                sourceChange = ClassifySourceChange(entry.SourceText, sourceText);
                 entry.SourceText = sourceText;
             }
             if (context is not null)
@@ -533,7 +571,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         }
 
         await ApplyTranslationsAsync(
-            entry, sourceCulture, sourceChanged, translations, status, acknowledgeIssues,
+            entry, sourceCulture, sourceChange, translations, status, acknowledgeIssues,
             LoadGlossaryAsync, val => db.TranslationValues.Add(val));
 
         await SaveAsync(db, ct);
@@ -628,7 +666,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             var nsCode = item.NamespaceCode ?? "";
             var ns = namespaces[nsCode];
             var known = entriesByNamespace[nsCode];
-            var sourceChanged = false;
+            var sourceChange = SourceChange.None;
             if (!known.TryGetValue(item.Key, out var entry))
             {
                 entry = new TranslationEntry
@@ -648,7 +686,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             {
                 if (!string.IsNullOrWhiteSpace(item.SourceText))
                 {
-                    sourceChanged = !string.Equals(entry.SourceText, item.SourceText, StringComparison.Ordinal);
+                    sourceChange = ClassifySourceChange(entry.SourceText, item.SourceText);
                     entry.SourceText = item.SourceText;
                 }
                 if (item.Context is not null)
@@ -662,7 +700,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
 
             await ApplyTranslationsAsync(
-                entry, sourceCulture, sourceChanged, item.Translations, item.Status, item.AcknowledgeIssues,
+                entry, sourceCulture, sourceChange, item.Translations, item.Status, item.AcknowledgeIssues,
                 LoadGlossaryAsync, val => db.TranslationValues.Add(val));
             saved.Add(entry);
         }
@@ -683,7 +721,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
     private async Task ApplyTranslationsAsync(
         TranslationEntry entry,
         string sourceCulture,
-        bool sourceChanged,
+        SourceChange sourceChange,
         IEnumerable<KeyValuePair<string, string>>? translations,
         TranslationStatus? status,
         bool acknowledgeIssues,
@@ -750,9 +788,15 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
         }
 
-        if (sourceChanged)
+        switch (sourceChange)
         {
-            MarkStaleTranslations(entry, sourceCulture, currentHash, providedCultures);
+            case SourceChange.Changed:
+                MarkStaleTranslations(entry, sourceCulture, currentHash, providedCultures);
+                break;
+            case SourceChange.Filled:
+                // 先写了其它语种、默认语种文案后到：其它语种译文没有可比对的旧源文案，只对齐基线，不标待复核
+                RebaselineTranslations(entry, sourceCulture, currentHash, providedCultures);
+                break;
         }
     }
 
@@ -836,6 +880,96 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         return marked;
     }
 
+    /// <summary>写入前后词条源文案的变化类型：决定其它语种的译文是被标「待复核」，还是只对齐源文案基线。</summary>
+    private enum SourceChange
+    {
+        /// <summary>源文案没变（或这次写入没有带源文案）。</summary>
+        None,
+
+        /// <summary>已有的源文案被改成了另一段文案：其它语种的译文基于旧文案，需要重新确认。</summary>
+        Changed,
+
+        /// <summary>
+        /// 源文案从「未知」（空白）变成了已知：先导入 / 写入了其它语种，默认语种的文案后到。
+        /// 此前没有任何已知文案可供译文「过时」，所以不是「改写」，其它语种的译文只对齐基线。
+        /// </summary>
+        Filled
+    }
+
+    /// <summary>
+    /// 判定一次源文案写入属于哪种变化。<paramref name="previous"/> 为空白说明源文案此前未知
+    /// （只导入过其它语种的词条在库里就是空串），此时写入真实文案是「补齐」而不是「改写」。
+    /// </summary>
+    private static SourceChange ClassifySourceChange(string? previous, string? next)
+    {
+        if (string.Equals(previous, next, StringComparison.Ordinal))
+        {
+            return SourceChange.None;
+        }
+
+        if (string.IsNullOrWhiteSpace(previous))
+        {
+            return string.IsNullOrWhiteSpace(next) ? SourceChange.None : SourceChange.Filled;
+        }
+
+        return SourceChange.Changed;
+    }
+
+    /// <summary>
+    /// 源文案从「未知」变成「已知」后（<see cref="SourceChange.Filled"/>）：其它语种的译文当初是在没有源文案的情况下写入的，
+    /// 谈不上「基于旧文案、已过时」。只把它们记录的源文案哈希对齐到新文案，状态与备注一律不动——
+    /// 导入顺序因此不再影响结果，不会把整批已审核译文冤枉成「待复核」。
+    /// </summary>
+    private static void RebaselineTranslations(
+        TranslationEntry entry,
+        string sourceCulture,
+        string currentHash,
+        ISet<string>? skipCultures = null)
+    {
+        foreach (var tr in entry.Translations)
+        {
+            if (string.Equals(tr.Culture, sourceCulture, StringComparison.OrdinalIgnoreCase) ||
+                (skipCultures?.Contains(tr.Culture) ?? false) ||
+                tr.SourceTextHash == currentHash)
+            {
+                continue;
+            }
+
+            tr.SourceTextHash = currentHash;
+        }
+    }
+
+    /// <summary>
+    /// 源文案补齐后，补做「其它语种已有译文」的规则 / 术语校验：返回命中阻断级问题的译文条数。
+    /// 这些译文是在源文案未知时入库的（当时没法校验），现在源文案到位了才第一次能校验。
+    /// 只统计会上线的译文（已审核 / AI 已译）；不改状态——与导入「按已审核入库、发布门禁把关」的口径一致。
+    /// </summary>
+    private static int CountBlockingIssues(
+        TranslationEntry entry,
+        string sourceCulture,
+        IReadOnlyList<GlossaryTerm> glossary,
+        ISet<string>? skipCultures = null)
+    {
+        var flagged = 0;
+        foreach (var tr in entry.Translations)
+        {
+            if (string.Equals(tr.Culture, sourceCulture, StringComparison.OrdinalIgnoreCase) ||
+                (skipCultures?.Contains(tr.Culture) ?? false) ||
+                tr.Status is not (TranslationStatus.Approved or TranslationStatus.AiTranslated) ||
+                string.IsNullOrWhiteSpace(tr.Text))
+            {
+                continue;
+            }
+
+            if (Validator.ValidateEntry(entry, tr.Culture, tr.Text, glossary).Any(i => i.IsBlocking))
+            {
+                flagged++;
+            }
+        }
+
+        return flagged;
+    }
+
     /// <summary>源文案变更导致译文被置为待复核时写入的备注。</summary>
     public const string StaleSourceComment = "源文案已变更，请重新确认译文";
 
@@ -844,6 +978,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         string culture,
         ReadOnlyMemory<byte> utf8Json,
         string defaultNamespace = "",
+        string? defaultCulture = null,
         CancellationToken ct = default)
     {
         var parsedItems = JsonBundleConverter.ParseExistingJson(utf8Json.Span, defaultNamespace);
@@ -851,6 +986,31 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
 
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Code == projectCode, ct)
             ?? throw new InvalidOperationException($"Project '{projectCode}' not found.");
+
+        // 导入的同时指定默认语种：与现有一致 = 无操作；不一致只有在项目还没有任何词条时才允许改
+        // （默认语种是源文案语种，已有词条的源文案不会随之迁移），已有词条就在写任何数据之前拒绝。
+        // 先于「导入语种」的解析与 isDefaultCulture 的判定：这次导入就按新默认语种建源文案。
+        var defaultCultureChanged = false;
+        if (!string.IsNullOrWhiteSpace(defaultCulture))
+        {
+            var requestedDefault = LinguaCultures.Resolve(defaultCulture, project.SupportedCultures);
+            if (!string.Equals(project.DefaultCulture, requestedDefault, StringComparison.OrdinalIgnoreCase))
+            {
+                if (await db.TranslationEntries.AnyAsync(e => e.Namespace!.ProjectId == project.Id, ct))
+                {
+                    throw DefaultCultureConflictException.ForPopulatedProject(
+                        project.Code, project.DefaultCulture, requestedDefault);
+                }
+
+                if (!project.SupportedCultures.Contains(requestedDefault, StringComparer.OrdinalIgnoreCase))
+                {
+                    project.SupportedCultures.Add(requestedDefault);
+                }
+
+                project.DefaultCulture = requestedDefault;
+                defaultCultureChanged = true;
+            }
+        }
 
         // 语种必须是项目已有语种或可选语种目录内的代码；en-us / zh_CN 会被规范为已有的 en-US / zh-CN，而不是悄悄新增语种
         culture = LinguaCultures.Resolve(culture, project.SupportedCultures);
@@ -869,7 +1029,15 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         int updatedTranslations = 0;
         int flaggedIssues = 0;
         int staleMarked = 0;
+        int sourceFilled = 0;
         var affectedNamespaces = new HashSet<string>(LinguaKeys.Comparer);
+
+        // 本次导入碰过的词条（按引用去重）：结束时数「源文案仍未知」的条数
+        var touchedEntries = new HashSet<TranslationEntry>(ReferenceEqualityComparer.Instance);
+
+        // 默认语种导入时被写入源文案的已有词条 → 「导入前」的源文案。循环里只记录，循环结束后按「导入前 vs 最终」
+        // 一次性判定是「补齐」还是「改写」：文件内仅大小写不同的重复词条后者覆盖前者，不能和同一批里前一次写入的值比较。
+        var sourceBeforeImport = new Dictionary<TranslationEntry, string>(ReferenceEqualityComparer.Instance);
 
         // 导入文件内仅大小写不同的重复词条（"Confirm" 与 "confirm"）：在「命名空间 / Key 忽略大小写」口径下是同一个词条，
         // 后出现的覆盖先出现的。先把它们数出来，随导入结果提示维护者，而不是悄悄吞掉其中一条。
@@ -948,16 +1116,11 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
             else if (isDefaultCulture && !string.IsNullOrWhiteSpace(val))
             {
-                var changed = !string.Equals(entry.SourceText, val, StringComparison.Ordinal);
+                sourceBeforeImport.TryAdd(entry, entry.SourceText);
                 entry.SourceText = val;
-                if (changed)
-                {
-                    staleMarked += MarkStaleTranslations(
-                        entry, project.DefaultCulture, SourceTextHasher.Compute(val),
-                        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { culture });
-                }
             }
 
+            touchedEntries.Add(entry);
             var currentHash = SourceTextHasher.Compute(entry.SourceText);
 
             // 导入按「已审核」入库：存量文案默认可信（单人模式，发布即审核），规则/术语校验只做统计提示、不降级状态
@@ -1002,6 +1165,27 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
         }
 
+        // 默认语种导入对已有词条写入了源文案：按「导入前 vs 最终」区分「补齐」与「改写」。
+        //  - 改写（原来就有源文案、现在变了）：其它语种已审核 / AI 译文基于旧文案，置「待复核」；
+        //  - 补齐（原来源文案为空，此前只导入过其它语种）：没有可比对的旧文案，其它语种译文只对齐基线、状态不变，
+        //    并补做此前无法进行的规则 / 术语校验。导入顺序因此不影响结果，不会把一批已审核译文冤枉成待复核。
+        var importedCultureOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { culture };
+        foreach (var (sourced, before) in sourceBeforeImport)
+        {
+            var sourceHash = SourceTextHasher.Compute(sourced.SourceText);
+            switch (ClassifySourceChange(before, sourced.SourceText))
+            {
+                case SourceChange.Changed:
+                    staleMarked += MarkStaleTranslations(sourced, project.DefaultCulture, sourceHash, importedCultureOnly);
+                    break;
+                case SourceChange.Filled:
+                    sourceFilled++;
+                    RebaselineTranslations(sourced, project.DefaultCulture, sourceHash, importedCultureOnly);
+                    flaggedIssues += CountBlockingIssues(sourced, project.DefaultCulture, glossary, importedCultureOnly);
+                    break;
+            }
+        }
+
         await SaveAsync(db, ct);
 
         // 导入照常入库，但把「导入当下就产生的键路径冲突」告诉维护者：旧项目的 JSON 常常同时有 "Confirm": "确认"
@@ -1021,7 +1205,11 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             PathConflicts = pathConflicts,
             PathConflictCount = pathConflictCount,
             CaseDuplicates = fileDuplicates.Take(PublishChecker.PathConflictReportLimit).ToList(),
-            CaseDuplicateCount = fileDuplicates.Count
+            CaseDuplicateCount = fileDuplicates.Count,
+            SourceFilled = sourceFilled,
+            SourceUnknownEntries = touchedEntries.Count(e => string.IsNullOrWhiteSpace(e.SourceText)),
+            DefaultCulture = project.DefaultCulture,
+            DefaultCultureChanged = defaultCultureChanged
         };
     }
 

@@ -45,11 +45,22 @@ public interface IEntryCatalog
         bool acknowledgeIssues = false,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// 导入一份语种 JSON（按「已审核」入库）。<b>导入顺序不影响结果</b>：先导入非默认语种时词条源文案为空（源未知），
+    /// 之后导入默认语种补齐源文案，已导入的其它语种译文只对齐源文案基线、状态不变，不会被标成「待复核」
+    /// （见 <see cref="JsonImportResult.SourceFilled"/>）；只有已知源文案被改写才会触发待复核。
+    /// </summary>
+    /// <param name="defaultCulture">
+    /// 导入的同时指定项目的默认语种（词条源文案的语种），null 或空白 = 不指定。与项目现有默认语种相同时无操作；
+    /// 不同则仅当项目还没有任何词条时才会改（并按新默认语种判定本次是不是源语种导入），已有词条时抛
+    /// <see cref="MASA.Lingua.Core.Localization.DefaultCultureConflictException"/>，且不写入任何数据。
+    /// </param>
     Task<JsonImportResult> ImportJsonBundleAsync(
         string projectCode,
         string culture,
         ReadOnlyMemory<byte> utf8Json,
         string defaultNamespace = "",
+        string? defaultCulture = null,
         CancellationToken ct = default);
 
     /// <summary>

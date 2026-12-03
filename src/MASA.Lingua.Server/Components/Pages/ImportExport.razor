@@ -227,9 +227,14 @@ else
                                     }
                                     @if (report.BlockingIssues.Count > 8)
                                     {
-                                        <li>……另有 @(report.BlockingIssues.Count - 8) 处，请到「词条矩阵 → 检查报告」处理。</li>
+                                        <li>……另有 @(report.BlockingIssues.Count - 8) 处。</li>
                                     }
                                 </ul>
+                                @* 明细最多列 8 条，处理还得回矩阵：带着 ?blocking=1 过去，落地就是筛选好的同一批问题 *@
+                                <MButton Small Variant="Text" Class="mt-2"
+                                         Href="/?blocking=1">
+                                    到词条矩阵处理这 @report.BlockingIssues.Count 处
+                                </MButton>
                             }
 
                             <MSwitch TValue="bool" @bind-Value="_forcePublish" Class="mt-2"
@@ -261,81 +266,135 @@ else
                     </div>
 
                     <form @onsubmit="ImportJsonAsync" class="lingua-stack">
-                        @* 语种改可搜索选择器：原来要手写 en-US 这样的代码，拼错会静默变成一个新语种（还可能和项目里已有的写法不一致）。
+                        @* 默认语种 = 词条源文案的语种，也是译文缺失时的回退语种。项目还没有词条时可以直接在这里指定，随第一次导入一起写入；
+                           有了词条就只读（已有词条的源文案不会随默认语种迁移，只能到「语种设置」里改）。
+                           语种选择器：原来要手写 en-US 这样的代码，拼错会静默变成一个新语种（还可能和项目里已有的写法不一致）。
                            ExtraCodes 带上项目已支持的语种与默认语种：它们可能不在 ICU 枚举结果里（如 zh-CN），但必须能选到。 *@
                         <div>
-                            <div class="text-body-2 mb-1">导入语种 <span class="text-caption text--secondary">对应文件名，如 zh-CN.json；可搜索中/英文名或代码</span></div>
-                            <CultureSelect Value="@_importCulture" ValueChanged="OnImportCultureChanged"
-                                           ExtraCodes="@ImportCultureCandidates" AriaLabel="导入语种" />
-                        </div>
-                        <div>
-                            <div class="text-body-2 mb-1">选择本地 .json 文件</div>
-                            <InputFile @key="_fileInputKey" OnChange="OnFileSelectedAsync" accept=".json" />
-                            @if (_fileBytes is not null)
+                            <div class="text-body-2 mb-1">默认语种 <span class="text-caption text--secondary">词条源文案的语种，也是译文缺失时的回退语种</span></div>
+                            @if (Project is { HasEntries: false })
                             {
-                                <span class="text-caption text--secondary" Role="status">
-                                    已读取 <code>@_fileName</code>（@FormatSize(_fileBytes.Length)），导入将使用该文件而不是下方文本框。
-                                    <MButton Small Variant="Text" OnClick="ClearFile">改用文本框</MButton>
-                                </span>
+                                <div class="d-flex">
+                                    <div class="lingua-culture-field">
+                                        <CultureSelect Value="@_importDefaultCulture" ValueChanged="OnImportDefaultCultureChanged"
+                                                       ExtraCodes="@ImportCultureCandidates" AriaLabel="默认语种" />
+                                    </div>
+                                </div>
+                                <div class="text-caption text--secondary mt-1">
+                                    项目还没有词条，可以在这里直接指定，随第一次导入一起生效。有了词条之后默认语种只能到「词条矩阵 → 更多 → 语种设置」里改，且已有词条的源文案不会随之迁移。
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="text-body-2">
+                                    <code>@EffectiveDefaultCulture</code> · @UiText.Locale(EffectiveDefaultCulture)
+                                </div>
+                                <div class="text-caption text--secondary mt-1">
+                                    项目已有词条，导入时不能改默认语种；如需调整请到「词条矩阵 → 更多 → 语种设置」。
+                                </div>
                             }
                         </div>
-                        <MTextarea TValue="string" @bind-Value="_jsonText" Rows="8" Dense Outlined spellcheck="false"
-                                   Label="或直接粘贴现有 JSON"
-                                   Hint="@($"最多 {PasteMaxChars / 10000} 万字符，更大的文件请用上方文件选择")" PersistentHint="true"
-                                   maxlength="@PasteMaxChars" />
+                        <div>
+                            <div class="text-body-2 mb-1">选择本地 .json 文件 <span class="text-caption text--secondary">可一次选多个语种的文件，按文件名识别语种（如 zh-CN.json、app.zh-CN.json）</span></div>
+                            <InputFile @key="_fileInputKey" OnChange="OnFilesSelectedAsync" accept=".json" multiple />
+                            @if (_pendingFiles.Count > 0)
+                            {
+                                <div class="text-caption text--secondary mt-1" Role="status">
+                                    已读取 @_pendingFiles.Count 个文件（共 @FormatSize(_pendingFiles.Sum(f => f.Bytes.Length))），导入将使用这些文件而不是文本框；
+                                    默认语种 <code>@EffectiveDefaultCulture</code> 的文件自动排在最前，重新选择会替换这一批。
+                                    <MButton Small Variant="Text" OnClick="ClearFiles">改用文本框</MButton>
+                                </div>
+                                <MSimpleTable Dense Class="mt-2" aria-label="待导入文件与导入顺序">
+                                    <thead>
+                                        <tr>
+                                            <th>顺序</th>
+                                            <th>文件</th>
+                                            <th>语种</th>
+                                            <th class="text-right">大小</th>
+                                            <th><span class="d-sr-only">操作</span></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var (file, position) in OrderedPendingFiles)
+                                        {
+                                            <tr @key="file">
+                                                <td class="lingua-num">@position</td>
+                                                <td><code>@file.Name</code></td>
+                                                <td>
+                                                    <div class="d-flex align-center">
+                                                        <div class="lingua-culture-field">
+                                                            <CultureSelect Value="@file.Culture" ValueChanged="@(c => OnFileCultureChanged(file, c))"
+                                                                           ExtraCodes="@ImportCultureCandidates" Placeholder="选择语种"
+                                                                           AriaLabel="@($"{file.Name} 的语种")" />
+                                                        </div>
+                                                        @if (IsDefaultFile(file))
+                                                        {
+                                                            <MChip Small Class="ml-2">默认语种</MChip>
+                                                        }
+                                                    </div>
+                                                </td>
+                                                <td class="text-right lingua-num">@FormatSize(file.Bytes.Length)</td>
+                                                <td class="text-right">
+                                                    <MButton Small Variant="Text" OnClick="@(() => RemoveFile(file))" aria-label="@($"移除 {file.Name}")">移除</MButton>
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </MSimpleTable>
+                                @if (FilePlan.Problems.Count > 0)
+                                {
+                                    <MAlert Type="@AlertTypes.Warning" Text Dense Class="mt-3 mb-0" Role="alert">
+                                        <ul class="text-body-2 mb-0" aria-label="导入前需要先解决的问题">
+                                            @foreach (var problem in FilePlan.Problems)
+                                            {
+                                                <li>@problem</li>
+                                            }
+                                        </ul>
+                                    </MAlert>
+                                }
+                            }
+                        </div>
+                        @if (_pendingFiles.Count == 0)
+                        {
+                            <div>
+                                <div class="text-body-2 mb-1">粘贴内容的语种 <span class="text-caption text--secondary">可搜索中/英文名或代码</span></div>
+                                <div class="d-flex">
+                                    <div class="lingua-culture-field">
+                                        <CultureSelect Value="@_importCulture" ValueChanged="OnImportCultureChanged"
+                                                       ExtraCodes="@ImportCultureCandidates" AriaLabel="导入语种" />
+                                    </div>
+                                </div>
+                            </div>
+                            <MTextarea TValue="string" @bind-Value="_jsonText" Rows="8" Dense Outlined spellcheck="false"
+                                       Label="或直接粘贴现有 JSON"
+                                       Hint="@($"最多 {PasteMaxChars / 10000} 万字符，更大的文件请用上方文件选择")" PersistentHint="true"
+                                       maxlength="@PasteMaxChars" />
+                        }
+
+                        @if (SourceMissingHint is { } sourceMissingHint)
+                        {
+                            <MAlert Type="@AlertTypes.Info" Text Dense Class="mb-0" Role="status">@sourceMissingHint</MAlert>
+                        }
 
                         <div class="d-flex align-center justify-space-between flex-wrap">
                             <MSwitch TValue="bool" @bind-Value="_publishAfterImport" Label="导入后立即发布" />
-                            <MButton Color="Primary" Type="submit" Disabled="@_isBusy">解析并导入</MButton>
+                            <MButton Color="Primary" Type="submit" Disabled="@(_isBusy || !CanSubmitImport)">
+                                @(_pendingFiles.Count > 1 ? $"解析并导入 {_pendingFiles.Count} 个文件" : "解析并导入")
+                            </MButton>
                         </div>
 
-                        @if (_importResult is not null)
+                        @if (_importOutcomes.Count > 0)
                         {
-                            <MAlert Type="@AlertTypes.Success" Dense Class="mb-0" Role="status">
-                                导入完成：共解析 <b>@_importResult.TotalParsed</b> 条，新增词条 <b>@_importResult.AddedEntries</b> 条，更新译文 <b>@_importResult.UpdatedTranslations</b> 条。
-                                @if (_importResult.FlaggedIssues > 0)
-                                {
-                                    <span>其中 <b>@_importResult.FlaggedIssues</b> 条存在规则/术语校验问题（已按已审核导入，发布检查时会提示明细）。</span>
-                                }
-                                @if (_importResult.StaleMarked > 0)
-                                {
-                                    <span>源文案变更使 <b>@_importResult.StaleMarked</b> 条其他语种译文需重新确认。</span>
-                                }
-                                涉及命名空间：<code>@string.Join(", ", _importResult.AffectedNamespaces.Select(ns => ns.Length == 0 ? "（项目根）" : ns))</code>
-                            </MAlert>
-                            @if (_importResult.PathConflictCount > 0)
+                            @if (_importOutcomes.Count > 1)
                             {
-                                <MAlert Type="@AlertTypes.Warning" Dense Class="mt-3 mb-0" Role="alert">
-                                    <div class="font-weight-medium">导入的词条存在 @_importResult.PathConflictCount 处键路径冲突</div>
-                                    <ul class="text-body-2 mb-0" aria-label="键路径冲突明细">
-                                        @foreach (var conflict in _importResult.PathConflicts)
-                                        {
-                                            <li>@conflict</li>
-                                        }
-                                        @if (_importResult.PathConflictCount > _importResult.PathConflicts.Count)
-                                        {
-                                            <li>……另有 @(_importResult.PathConflictCount - _importResult.PathConflicts.Count) 处，可在「发布前检查」查看。</li>
-                                        }
-                                    </ul>
-                                    <div class="text-caption mt-1">词条已照常导入；发布门禁默认会拦截键路径冲突，请先调整命名（例如把根裸 key 挪进命名空间），或在发布策略里评估是否放行。</div>
-                                </MAlert>
+                                <div class="text-caption text--secondary" Role="status">
+                                    已按顺序导入 @_importOutcomes.Count 个文件：@string.Join(" → ", _importOutcomes.Select(o => o.Result.Culture))
+                                </div>
                             }
-                            @if (_importResult.CaseDuplicateCount > 0)
+                            @foreach (var outcome in _importOutcomes)
                             {
-                                <MAlert Type="@AlertTypes.Info" Dense Class="mt-3 mb-0" Role="status">
-                                    <div class="font-weight-medium">导入文件里有 @_importResult.CaseDuplicateCount 处仅大小写不同的重复词条</div>
-                                    <ul class="text-body-2 mb-0" aria-label="大小写重复明细">
-                                        @foreach (var duplicate in _importResult.CaseDuplicates)
-                                        {
-                                            <li>@duplicate</li>
-                                        }
-                                        @if (_importResult.CaseDuplicateCount > _importResult.CaseDuplicates.Count)
-                                        {
-                                            <li>……另有 @(_importResult.CaseDuplicateCount - _importResult.CaseDuplicates.Count) 处。</li>
-                                        }
-                                    </ul>
-                                    <div class="text-caption mt-1">命名空间与 Key 不区分大小写，这些项已合并为同一个词条（文件中后出现的覆盖先出现的，库里保留首次创建时的写法）。建议统一文件里的写法。</div>
-                                </MAlert>
+                                <ImportResultPanel @key="outcome" Result="outcome.Result"
+                                                   Heading="@(_importOutcomes.Count > 1 ? $"{outcome.Name} → {outcome.Result.Culture}" : null)" />
                             }
                         }
                     </form>

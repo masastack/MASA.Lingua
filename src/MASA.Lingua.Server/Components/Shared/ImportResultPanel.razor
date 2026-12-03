@@ -1,0 +1,83 @@
+@* 一份导入结果：解析 / 新增 / 更新计数，校验与待复核提示，默认语种与源文案补齐提示，键路径冲突与大小写重复。
+   多文件导入时每个文件一份（Heading 显示文件名），单文件 / 粘贴导入不传 Heading。
+   外层用普通 div 包一层：一份结果里的几条提示成组，多份结果之间由父容器的间距分开。 *@
+<div>
+    @if (!string.IsNullOrEmpty(Heading))
+    {
+        <div class="text-body-2 font-weight-medium mb-2">@Heading</div>
+    }
+
+    <MAlert Type="@AlertTypes.Success" Dense Class="mb-0" Role="status">
+        导入完成：共解析 <b>@Result.TotalParsed</b> 条，新增词条 <b>@Result.AddedEntries</b> 条，更新译文 <b>@Result.UpdatedTranslations</b> 条。
+        @if (Result.DefaultCultureChanged)
+        {
+            <span>项目默认语种已设为 <b>@Result.DefaultCulture</b>（<code>@UiText.Locale(Result.DefaultCulture)</code>）。</span>
+        }
+        @if (Result.FlaggedIssues > 0)
+        {
+            <span>其中 <b>@Result.FlaggedIssues</b> 条存在规则/术语校验问题（状态保持「已审核」，发布检查时会提示明细）。</span>
+        }
+        @if (Result.SourceFilled > 0)
+        {
+            <span>已为 <b>@Result.SourceFilled</b> 条词条补齐源文案：这些词条之前导入的其它语种译文保持「已审核」，没有被标成待复核。</span>
+        }
+        @if (Result.StaleMarked > 0)
+        {
+            <span>源文案变更使 <b>@Result.StaleMarked</b> 条其他语种译文需重新确认。</span>
+        }
+        涉及命名空间：<code>@string.Join(", ", Result.AffectedNamespaces.Select(ns => ns.Length == 0 ? "（项目根）" : ns))</code>
+    </MAlert>
+
+    @if (Result.SourceUnknownEntries > 0)
+    {
+        <MAlert Type="@AlertTypes.Info" Dense Class="mt-3 mb-0" Role="status">
+            有 <b>@Result.SourceUnknownEntries</b> 条词条暂时没有默认语种（<code>@Result.DefaultCulture</code>）的源文案，
+            占位符 / 长度 / 术语校验暂时无法进行。导入 <code>@Result.DefaultCulture</code> 的文件补齐源文案后会自动校验；
+            补导入不会把已导入的译文标成待复核，先导入哪个语种都可以。
+        </MAlert>
+    }
+
+    @if (Result.PathConflictCount > 0)
+    {
+        <MAlert Type="@AlertTypes.Warning" Dense Class="mt-3 mb-0" Role="alert">
+            <div class="font-weight-medium">导入的词条存在 @Result.PathConflictCount 处键路径冲突</div>
+            <ul class="text-body-2 mb-0" aria-label="键路径冲突明细">
+                @foreach (var conflict in Result.PathConflicts)
+                {
+                    <li>@conflict</li>
+                }
+                @if (Result.PathConflictCount > Result.PathConflicts.Count)
+                {
+                    <li>……另有 @(Result.PathConflictCount - Result.PathConflicts.Count) 处，可在「发布前检查」查看。</li>
+                }
+            </ul>
+            <div class="text-caption mt-1">词条已照常导入；发布门禁默认会拦截键路径冲突，请先调整命名（例如把根裸 key 挪进命名空间），或在发布策略里评估是否放行。</div>
+        </MAlert>
+    }
+
+    @if (Result.CaseDuplicateCount > 0)
+    {
+        <MAlert Type="@AlertTypes.Info" Dense Class="mt-3 mb-0" Role="status">
+            <div class="font-weight-medium">导入文件里有 @Result.CaseDuplicateCount 处仅大小写不同的重复词条</div>
+            <ul class="text-body-2 mb-0" aria-label="大小写重复明细">
+                @foreach (var duplicate in Result.CaseDuplicates)
+                {
+                    <li>@duplicate</li>
+                }
+                @if (Result.CaseDuplicateCount > Result.CaseDuplicates.Count)
+                {
+                    <li>……另有 @(Result.CaseDuplicateCount - Result.CaseDuplicates.Count) 处。</li>
+                }
+            </ul>
+            <div class="text-caption mt-1">命名空间与 Key 不区分大小写，这些项已合并为同一个词条（文件中后出现的覆盖先出现的，库里保留首次创建时的写法）。建议统一文件里的写法。</div>
+        </MAlert>
+    }
+</div>
+
+@code {
+    /// <summary>服务端返回的导入结果。</summary>
+    [Parameter, EditorRequired] public JsonImportResult Result { get; set; } = default!;
+
+    /// <summary>标题（多文件导入时是文件名与语种）；单文件 / 粘贴导入不传。</summary>
+    [Parameter] public string? Heading { get; set; }
+}
