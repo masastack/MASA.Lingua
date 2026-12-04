@@ -174,7 +174,11 @@ public sealed partial class DeterministicTranslationValidator
         return set;
     }
 
-    private static List<string> ExtractHtmlTags(string text)
+    /// <summary>
+    /// 按出现顺序列出文本里的 HTML 标签（含属性的标签原文，如 <c>&lt;a href="x"&gt;</c>、<c>&lt;/b&gt;</c>）。
+    /// 校验用它比对源文案与译文的标签结构；AI 提示词用它告诉模型哪些标签必须原样保留。
+    /// </summary>
+    public static IReadOnlyList<string> ExtractHtmlTags(string text)
     {
         var list = new List<string>();
         if (string.IsNullOrEmpty(text))

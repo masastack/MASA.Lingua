@@ -7,7 +7,7 @@
    - 词条矩阵：单元格原生 input 的编辑形态 + 粘性 AI 列（键击级优化依赖原生 input，见 EntryRow.razor 顶注）；
    - 键名 / 哈希 / 代码的等宽字体（数据标识符，非品牌样式）；
    - 启动占位（电路建立前的静态 HTML，Masa 类可用但主题变量未注入）；
-   - Masa 没有的工具类对应的几何：gap 间距、页面栏线、指标条、抽屉三段式、等宽数字。 */
+   - Masa 没有的工具类对应的几何：gap 间距、页面栏线、抽屉三段式、等宽数字。 */
 
 /* ---------- 数据标识符的等宽字体 ----------
    只换字体族，不改字号。 */
@@ -32,33 +32,49 @@ pre.code {
    注意用 surface-container 而不是 surface：Masa 的 .m-sheet（卡片）底色取 --m-theme-surface-container，
    而 --m-theme-surface 是应用背景——取错令牌列会偏色。这一取值与具体皮肤无关，任何皮肤下都成立。
 
-   宽度不写死：这一列的内容是可选的（无事可做时不渲染「补全」按钮，只剩一个 kebab），
-   写死 min-width 会让它长期占着一个空位。改成 width:1% + nowrap —— 表格布局把它压到
-   「最宽的那一行内容」的宽度：只有 kebab 的行约 52px，出现「补全 N 项」时自动放宽到约 140px。 */
+   宽度不写死：width:1% + nowrap 让表格布局把它压到「最宽的那一行内容」的宽度。
+   这一列现在是「图标 + 计数」的补全按钮加两个 28px 图标按钮，宽度基本恒定（约 120px）；
+   以前是三个中文文字按钮，整列近 200px，把最宽的译文列挤窄了一截。 */
 .lingua-matrix th.ai-col, .lingua-matrix td.ai-col {
   position: sticky; right: 0; z-index: 1;
   width: 1%;
   white-space: nowrap;
-  padding-left: 12px; padding-right: 12px;
+  padding-left: 8px; padding-right: 8px;
   background: rgb(var(--m-theme-surface-container));
   border-left: 1px solid rgba(var(--m-theme-on-surface), var(--m-border-opacity));
 }
 
 .cell { position: relative; min-width: 224px; }
 
+/* 译文格与词条列的「上下文与约束」用同一套交互：静止态虚线、悬停转实线、聚焦实线 + 主色。
+   虚线 = 「这格能直接改」的通用暗示（与缺失格的虚线同源，靠 placeholder 区分缺失与有值），
+   实线只在手指 / 光标落上去时出现——整列都摆着实线框会让表格看起来像一张大表单，抢走译文的注意力。
+   三档颜色取 Masa outlined 文本框同一组令牌（border → high-emphasis → primary），皮肤包改令牌即可跟随。 */
 .cell-input {
   width: 100%; height: 34px; padding: 0 10px;
-  border: 1px solid transparent; border-radius: 4px;
+  border: 1px dashed rgba(var(--m-theme-on-surface), var(--m-border-opacity)); border-radius: 4px;
   background: transparent; color: inherit; font: inherit;
   transition: border-color 150ms ease, background-color 150ms ease;
 }
-.cell-input:hover { border-color: rgba(var(--m-theme-on-surface), var(--m-border-opacity)); background: rgb(var(--m-theme-surface-container)); }
-.cell-input:focus { outline: 2px solid rgb(var(--m-theme-primary)); outline-offset: -1px; border-color: rgb(var(--m-theme-primary)); background: rgb(var(--m-theme-surface-container)); }
+.cell-input:hover {
+  border-style: solid; border-color: rgba(var(--m-theme-on-surface), var(--m-high-emphasis-opacity));
+  background: rgb(var(--m-theme-surface-container));
+}
+.cell-input:focus {
+  outline: 2px solid rgb(var(--m-theme-primary)); outline-offset: -1px;
+  border-style: solid; border-color: rgb(var(--m-theme-primary));
+}
 .cell-input::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 
-/* 缺失（虚线提示「可填」）/ 有未保存改动（主色实线，与 AI 已译的左侧信息色条区分开） */
-.cell.is-missing .cell-input { border-style: dashed; border-color: rgba(var(--m-theme-on-surface), var(--m-border-opacity)); }
-.cell.is-dirty .cell-input { border-color: rgb(var(--m-theme-primary)); background: rgb(var(--m-theme-surface-container)); }
+/* 只读的格子只有含换行的译文（单行 input 装不下换行）：点它会打开侧栏编辑，用手形光标说明它可点，
+   而不是让它看起来像一个点不动的禁用框 */
+.cell-input[readonly] { cursor: pointer; }
+
+/* 空白的格子：虚线颜色再淡一档（有值的格子用 border-opacity 以上），配合「未翻译」占位符，扫一眼就能分出空格 */
+.cell.is-missing .cell-input { border-color: rgba(var(--m-theme-on-surface), var(--m-low-emphasis-opacity)); }
+
+/* 有未保存改动：实线主色一直亮着，与「保存 / 撤销」条一起提示这格还没落库 */
+.cell.is-dirty .cell-input { border-style: solid; border-color: rgb(var(--m-theme-primary)); }
 
 /* AI 已译：左侧信息色竖条（原 --chart-ai 的语义改由 info 通道承担） */
 .cell[data-status="ai"]::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: rgb(var(--m-theme-info)); }
@@ -67,10 +83,27 @@ pre.code {
 .cell-actions { margin-top: 4px; padding-left: 10px; gap: 6px; }
 .cell-notes { margin-top: 4px; padding-left: 10px; gap: 4px 8px; }
 
-/* 词条列下方的「上下文与约束」常驻副行：常态虚线表明可填，悬停 / 聚焦转实线 */
-.ctx-inline { display: block; margin-top: 6px; }
-.ctx-input { height: 28px; padding: 0 8px; font-size: 12px; border-style: dashed; border-color: rgba(var(--m-theme-on-surface), var(--m-border-opacity)); background: transparent; }
-.ctx-input:hover, .ctx-input:focus { border-style: solid; }
+/* 词条列的详情副行（「上下文与约束」+ 长度上限）：默认收起，鼠标悬停本行或键盘聚焦到这个输入框才展开。
+   收起 / 展开用 max-height 而不是 display:none —— display:none 会把输入框从 Tab 序列里摘掉，
+   键盘用户就永远填不了上下文；overflow:hidden 只裁剪视觉，控件仍在焦点序列里，聚焦（:focus-within）即展开。
+   收起是为了让每行只有「键名 + 译文」两层信息：详情是整张矩阵里最长的一段自由文本，常驻会把行撑高、抢走译文的注意力。 */
+.lingua-detail {
+  max-height: 0; overflow: hidden; opacity: 0;
+  transition: max-height 150ms ease, opacity 150ms ease;
+}
+.lingua-matrix tbody tr:hover .lingua-detail,
+.lingua-detail:focus-within { max-height: 120px; opacity: 1; }
+
+/* 触摸屏没有悬停：常驻展开（否则上下文永远填不了）。键盘仍能 Tab 进收起状态的输入框，
+   聚焦触发上面的 :focus-within 展开，所以收起不会把控件从焦点序列里摘掉。 */
+@media (hover: none) {
+  .lingua-detail { max-height: none; opacity: 1; }
+}
+
+/* 与译文格同一套「虚线 → 悬停实线 → 聚焦主色」的交互（见 .cell-input），尺寸小一档：
+   它是副行，不该和译文格一样高，否则两行抢同一个视觉层级。 */
+.ctx-inline { display: flex; align-items: center; gap: 4px; padding: 6px 0 2px; }
+.ctx-input { height: 28px; padding: 0 8px; font-size: 12px; }
 
 /* ---------- 启动占位：关闭预渲染后电路建立前的空白兜底。
    交互内容渲染进来后占位不再是 body 的首个元素，自动隐藏——无需 JS。
@@ -127,24 +160,9 @@ body > .boot-splash:not(:first-child) { display: none; }
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
 }
 
-/* 分隔式指标条：label 在上、value 在下，单元格之间用 1px 竖线分隔。
-   这是 app-screens.md §5 推荐的 KPI 形态（一个容器 + 分隔线，而不是并排卡片）。 */
-.lingua-metrics {
-  display: flex; flex-wrap: wrap; align-items: stretch;
-  border-radius: 8px; overflow: hidden;
-}
-.lingua-metric {
-  display: flex; flex-direction: column; gap: 4px;
-  flex: 1 1 140px; min-width: 120px; padding: 12px 16px;
-}
-.lingua-metric + .lingua-metric {
-  border-left: 1px solid rgba(var(--m-theme-on-surface), var(--m-border-opacity));
-}
-.lingua-metric-value { font-size: 24px; line-height: 1.25; font-variant-numeric: tabular-nums; }
-
-/* 堆叠完成度条：五段按数据比例铺满，段间无缝 */
+/* 堆叠完成度条：五段按数据比例铺满，段间无缝；基准宽 120px——窄屏放不下时整条换行，而不是被挤成一截 */
 .lingua-bar {
-  display: flex; flex-grow: 1; height: 10px;
+  display: flex; flex: 1 1 120px; height: 10px;
   border-radius: 3px; overflow: hidden;
 }
 
@@ -155,9 +173,9 @@ body > .boot-splash:not(:first-child) { display: none; }
 .lingua-stack-lg { display: flex; flex-direction: column; gap: 20px; }
 .lingua-inline-gap { display: flex; gap: 8px; }
 .lingua-chip-gap { gap: 8px; }
-/* AI 列的行内动作：主操作（出现时才渲染）+ kebab，靠右对齐。
-   gap 无法用工具类表达（Masa 无 gap-*），宽度交给 flex 自适应，所以两者不会参差。 */
-.lingua-row-actions { gap: 4px; }
+/* 操作列的行内动作：「AI 补全 N 项」（图标 + 数字，出现时才渲染）+ 两个图标按钮（重新翻译 / 删除），靠右对齐。
+   gap 无法用工具类表达（Masa 无 gap-*）。gap 取 8px 而不是 4px：图标没有文字可读，靠间距把它们分开，避免误点删除。 */
+.lingua-row-actions { gap: 8px; }
 .lingua-scope-note { min-width: 240px; flex-grow: 1; }
 .lingua-filter-ns { max-width: 200px; }
 .lingua-page-size { max-width: 132px; }
@@ -166,7 +184,7 @@ body > .boot-splash:not(:first-child) { display: none; }
 .lingua-culture-field { flex: 0 1 320px; min-width: 200px; max-width: 100%; }
 
 /* 语种完成度行：语种名一列固定宽（与进度值列一起把堆叠条夹在中间），窄屏换行时不挤压 */
-.lingua-lang-cell { min-width: 200px; max-width: 260px; margin-right: 16px; }
+.lingua-lang-cell { flex: 0 1 260px; min-width: 200px; margin-right: 16px; }
 .lingua-progress-value { width: 72px; margin-right: 16px; }
 
 /* 已发布语言包的直达图标按钮：宽度固定 28px，不参与进度条的空间竞争 */

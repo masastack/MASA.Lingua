@@ -24,7 +24,7 @@ MASA.Lingua 是一个翻译管理平台加一组客户端 SDK。译者在 Blazor
 - **强 ETag 静态产物**——发布生成不可变的 `{culture}.json`，以 `ETag` + `Cache-Control: no-cache` 下发，未变化即 `304`。没有过期缓存，也没有「发布完成到客户端生效」的额外延迟。
 - **SSE 热更新**——每条发布事件携带 `projectCode`、各语种 ETag 与 `versionHash`；客户端跳过未变化的语种，事件丢失时靠固定空闲对账兜底。
 - **分层回退**——全局共享命名空间（`common` / `errors`）与项目命名空间合并；未发布的语种回退为源语种文案。
-- **AI 辅助翻译**——通过 [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/conceptual-overview) 批量翻译（任何 OpenAI 兼容端点，如本地 Ollama），结果先过确定性校验再落库。
+- **AI 辅助翻译**——通过 [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/conceptual-overview) 翻译（任何 OpenAI 兼容端点，如本地 Ollama），通用对话模型与专用翻译模型（如 Hy-MT3，[配置](docs/deployment.zh-CN.md#ai-翻译可选)）都能接，结果先过确定性校验再落库。
 - **术语强制**——强制术语在词条编辑与发布两个关口校验，并给出合规报告。
 - **确定性发布**——产物字节与 ETag 可复现：相同输入必得相同输出，服务重启后从数据库快照按字节还原线上版本。
 - **缺词上报**——服务端 SDK 把缺失词条回传平台（凭项目写密钥鉴权）。

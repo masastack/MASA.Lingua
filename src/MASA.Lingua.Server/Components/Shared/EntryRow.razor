@@ -26,25 +26,33 @@
         }
         else if (IsSharedScope && Impact is { InheritingProjects: > 0 } sharedImpact)
         {
-            <MChip Small Color="Warning" Class="mt-1" title="@SharedImpactTitle">
+            <MChip Small Color="warning" Class="mt-1" title="@SharedImpactTitle">
                 被 @(sharedImpact.InheritingProjects) 个项目继承、@(sharedImpact.OverridingProjects) 个项目已覆盖
             </MChip>
         }
         @if (Entry.IsAutoReported)
         {
-            <MChip Small Color="Warning" Class="mt-1" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
+            <MChip Small Color="warning" Class="mt-1" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
         }
-        <div class="ctx-inline">
-            <input class="cell-input ctx-input"
-                   value="@Entry.Context"
-                   placeholder="上下文与约束（选填）"
-                   title="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
-                   aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
-                   @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
-            @if (Entry.MaxLength.HasValue)
-            {
-                <MChip Small Class="ml-1">长度 ≤ @Entry.MaxLength</MChip>
-            }
+        @* 详情副行（上下文与约束 + 长度上限）默认收起，鼠标悬停整行或键盘聚焦到这个输入框才展开
+           （展开条件写在 .lingua-detail 的样式里：tbody tr:hover / .lingua-detail:focus-within）。
+           理由：它是矩阵里最长的一段自由文本，常驻会把每行撑高一截、把注意力从译文上抢走；
+           而它只有在「填上下文」「核对长度上限」这两种低频时刻才需要看。
+           收起用 max-height + overflow 而不是 display:none：输入框仍在 Tab 序列里，聚焦即展开，
+           键盘用户不会遇到一个点不到的控件。 *@
+        <div class="lingua-detail">
+            <div class="ctx-inline">
+                <input class="cell-input ctx-input"
+                       value="@Entry.Context"
+                       placeholder="上下文与约束（选填）"
+                       title="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
+                       aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
+                       @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
+                @if (Entry.MaxLength.HasValue)
+                {
+                    <MChip Small Class="ml-1" title="译文超过这个长度会在「检查报告」里报「超出长度限制」">长度 ≤ @Entry.MaxLength</MChip>
+                }
+            </div>
         </div>
     </td>
     @for (var i = 0; i < Cultures.Count; i++)
@@ -58,9 +66,16 @@
         var needsReview = tr?.Status is TranslationStatus.NeedsReview;
         var stale = tr is not null && !EntryTranslations.IsSource(culture, DefaultCulture) && tr.IsStaleFor(Entry);
         var dirty = _drafts.ContainsKey(culture);
+        // 含换行的译文在单行 <input> 里装不下：HTML 会把换行剥掉，行内改一次再保存就静默丢了换行。
+        // 所以这种格子只读展示（换行画成 ⏎），点击或按 Enter 去侧栏抽屉改，抽屉里的多行文本框会完整保留换行。
+        var multiline = IsMultiline(currentText);
+        // click 只挂在这种只读格上：其余格子的点击就是普通聚焦，不该为它白白多一次电路往返
+        var openEditor = multiline ? EventCallback.Factory.Create(this, RequestEditAsync) : default;
         // 有草稿时输入框显示草稿：本行一旦因为别的参数变化（如页面进入忙碌态）重渲染，
         // 若仍绑库里的文本，用户正在敲的内容会被覆盖掉（Blazor 会把 value 重新设回旧值）。
-        var displayText = _drafts.TryGetValue(culture, out var draft) ? draft : currentText;
+        var displayText = multiline
+            ? FlattenLines(currentText)
+            : _drafts.TryGetValue(culture, out var draft) ? draft : currentText;
         // 保存这一格会不会顶掉人工审核过的内容：只做提示，不再弹二次确认（编辑本身就是明确意图）
         var overwritingApproved = tr?.Status is TranslationStatus.Approved && !string.IsNullOrWhiteSpace(currentText);
         <td lang="@culture" data-label="@($"{UiText.Locale(culture)} · {culture}")">
@@ -69,17 +84,20 @@
                    只改 value 属性对已经被用户改写过的 input 不生效，换 key 让 Blazor 重建这个元素 *@
                 <input @key="CellKey(culture)" class="cell-input"
                        value="@displayText"
+                       readonly="@multiline"
+                       title="@(multiline ? MultilineHint : null)"
                        placeholder="@(missing ? "未翻译" : null)"
                        aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · {culture}")"
                        @oninput="@(e => OnCellInput(culture, e.Value?.ToString()))"
                        @onchange="@(e => OnCellBlurred(culture, e.Value?.ToString()))"
-                       @onkeydown="@(e => OnCellKeyDownAsync(culture, e))" />
+                       @onkeydown="@(e => OnCellKeyDownAsync(culture, e))"
+                       @onclick="openEditor" />
                 @if (dirty)
                 {
                     <div class="cell-actions d-flex flex-wrap align-center" role="group" aria-label="@($"{culture} 未保存的修改")">
                         <span class="text-caption text--secondary mr-2">未保存</span>
-                        <MButton Small Color="Primary" Disabled="@Busy" OnClick="@(() => SaveCellAsync(culture))">保存</MButton>
-                        <MButton Small Class="ml-2" Disabled="@Busy" OnClick="@(() => RevertCell(culture))">撤销</MButton>
+                        <MButton Small Color="primary" Disabled="@Busy" OnClick="@(() => SaveCellAsync(culture))">保存</MButton>
+                        <MButton Small Text Class="ml-2" Disabled="@Busy" OnClick="@(() => RevertCell(culture))">撤销</MButton>
                         @if (overwritingApproved)
                         {
                             <span class="text-caption text--secondary ml-2" title="保存后这格译文会重新标记为已审核，原来的人工审核内容被替换">将覆盖已审核译文</span>
@@ -91,11 +109,11 @@
                     <div class="cell-notes d-flex flex-wrap align-center">
                         @if (needsReview)
                         {
-                            <MChip Small Color="Warning" Class="mr-1 mb-1" title="@ReviewHint(tr?.ReviewComment)">待复核</MChip>
+                            <MChip Small Color="warning" Class="mr-1 mb-1" title="@ReviewHint(tr?.ReviewComment)">待复核</MChip>
                         }
                         @if (stale)
                         {
-                            <MChip Small Color="Warning" Class="mr-1 mb-1" title="这条译文是基于旧的源文案翻译的，重新确认或修改后会清除该标记">源文案已变更</MChip>
+                            <MChip Small Color="warning" Class="mr-1 mb-1" title="这条译文是基于旧的源文案翻译的，重新确认或修改后会清除该标记">源文案已变更</MChip>
                         }
                         @if (needsReview || stale)
                         {
@@ -111,7 +129,7 @@
                         @foreach (var note in notes)
                         {
                             <MChip Small Class="mr-1 mb-1"
-                                   Color="@(note.Severity == IssueSeverity.Error ? "Error" : "Warning")"
+                                   Color="@(note.Severity == IssueSeverity.Error ? "error" : "warning")"
                                    title="@note.RuleCode">@note.Message</MChip>
                         }
                     </div>
@@ -119,7 +137,7 @@
             </div>
         </td>
     }
-    <td class="ai-col" data-label="AI 翻译">
+    <td class="ai-col" data-label="操作">
         @{
             var pendingCultures = TargetCultures.Count > 0
                 ? EntryMatrix.PendingAiCultures(Entry, TargetCultures)
@@ -134,63 +152,57 @@
         }
         @if (busyLabel is not null)
         {
-            <div class="d-flex align-center" Role="status">
+            <div class="d-flex align-center justify-end" Role="status">
                 <MProgressCircular Indeterminate Size="16" Width="2" Class="mr-2" />
                 <span class="text-caption text--secondary">@busyLabel</span>
             </div>
         }
         else
         {
-            @* 只放一个可见动作 + 一个 kebab：
-               ① 「补全缺失」在无事可做时**不渲染**——禁用的空动作每行都在喊「我什么也干不了」，
-                  一页上百行就成了一列灰按钮；不渲染时这一格自然安静。
-               ② 「重新翻译全部」会覆盖已审核译文、「删除词条」直接删数据，两者都是低频或破坏性动作，
-                  收进 kebab 后行内只剩主操作，宽度也不会参差。
-               ③ 右对齐固定：kebab 宽度恒定，主操作出现与否都不改变它的位置。 *@
+            @* 行内动作全部直接摆出来，不再收进「⋯」菜单（收进去既多点一次，也让人看不出这一格能做什么）：
+               ① 「AI 补全」有事可做时才渲染（无事可做时连按钮都不画——禁用的空动作每行都在喊「我什么也干不了」，
+                  一页上百行就成了一列灰按钮）。它是唯一带文字层级的：图标 + 待补数量，
+                  取代原来的「AI 补全 N 项」——那句话把列宽撑到近 120px，而这列本该最窄。
+               ② 「AI 重新翻译」「删除」是低频动作，收成纯图标按钮（Text + Icon，删除带 error 色）：
+                  两个中文文字按钮并排要吃掉近 200px，把最宽的译文列挤窄；图标按钮每个 28px，
+                  含义由 aria-label + 悬停 title 说明，视觉层级也比译文格低一档。
+                  不给图标按钮套 MBadge 角标：角标绝对定位在按钮右上角外侧，正好压住紧邻的下一个按钮。
+               ③ 没有「编辑」按钮：单行译文直接在格子里改；含换行的译文（单行输入框装不下，矩阵里只读）
+                  点格子或按 Enter 去侧栏改，入口就在那条译文上，不需要再单独摆一个按钮。
+               ④ 右对齐固定：常驻按钮不因「补全」出现与否而移动。
+               aria-label 带上词条名：整页上百行都是同名的图标，读屏时得知道点的是哪一条。 *@
             <div class="d-flex align-center justify-end lingua-row-actions">
                 @if (pendingCultures.Count > 0)
                 {
-                    <MButton Small Outlined Class="mr-1"
+                    @* 计数直接画在按钮里（图标 + 数字），不用 MBadge 角标：
+                       角标是绝对定位的浮层，默认落在按钮右上角外侧，正好压住紧邻的「AI 重新翻译」；
+                       收进按钮内部又要手写偏移、且数字位数一变就错位。图标 + 数字只有 60px 左右，
+                       比原来的「AI 补全 N 项」窄一半，数字也照旧一眼可见。后果写在 title / aria-label 里。 *@
+                    <MButton Small Outlined Color="primary"
                              Disabled="@Busy"
-                             title="只翻译缺失、草稿与待复核的语种；已审核与 AI 已通过的译文不会被覆盖"
+                             title="@($"AI 补全 {pendingCultures.Count} 项：只翻译缺失、草稿与待复核的语种；已审核与 AI 已通过的译文不会被覆盖")"
+                             aria-label="@($"AI 补全 {pendingCultures.Count} 项 {EntryMatrix.DisplayKey(Entry)}")"
+                             LeftIconName="mdi-auto-fix"
                              OnClick="@(() => OnRequestAi.InvokeAsync(false))">
-                        补全 @pendingCultures.Count 项
+                        @pendingCultures.Count
                     </MButton>
                 }
-                <MMenu OffsetY>
-                    <ActivatorContent>
-                        <MButton Small Icon @attributes="@context.Attrs"
-                                 Disabled="@(Busy || AnyAiBusy)"
-                                 aria-label="更多操作" title="更多操作">
-                            <MIcon Small>mdi-dots-horizontal</MIcon>
-                        </MButton>
-                    </ActivatorContent>
-                    <ChildContent>
-                        <MList Dense>
-                            @if (TargetCultures.Count > 0)
-                            {
-                                <MListItem OnClick="@(() => OnRequestAi.InvokeAsync(true))" Disabled="@Busy">
-                                    <MListItemContent>
-                                        <MListItemTitle>重新翻译全部</MListItemTitle>
-                                        @* 会覆盖已审核译文时，把后果直接写在副标题上（菜单里看不出危险色，
-                                           所以必须用文字说明），悬停仍给出完整清单。 *@
-                                        <MListItemSubtitle title="@EntryMatrix.OverwriteTitle(approvedCultures)">
-                                            @(approvedCultures.Count > 0
-                                                ? $"{TargetCultures.Count} 个语种 · 会覆盖 {approvedCultures.Count} 项已审核"
-                                                : $"{TargetCultures.Count} 个语种")
-                                        </MListItemSubtitle>
-                                    </MListItemContent>
-                                </MListItem>
-                            }
-                            <MListItem OnClick="@(() => OnRequestDelete.InvokeAsync())" Disabled="@(Busy || AnyAiBusy)">
-                                <MListItemContent>
-                                    <MListItemTitle>删除词条</MListItemTitle>
-                                    <MListItemSubtitle>连同全部语种的译文</MListItemSubtitle>
-                                </MListItemContent>
-                            </MListItem>
-                        </MList>
-                    </ChildContent>
-                </MMenu>
+                @if (TargetCultures.Count > 0)
+                {
+                    @* 悬停说明点名会被覆盖的语种与数量；点下去后若涉及已审核译文还会先弹确认 *@
+                    <MButton Small Text Icon="true"
+                             Disabled="@Busy"
+                             title="@EntryMatrix.OverwriteTitle(approvedCultures)"
+                             aria-label="@($"AI 重新翻译 {EntryMatrix.DisplayKey(Entry)}")"
+                             IconName="mdi-translate"
+                             OnClick="@(() => OnRequestAi.InvokeAsync(true))" />
+                }
+                <MButton Small Text Icon="true" Color="error"
+                         Disabled="@(Busy || AnyAiBusy)"
+                         title="删除这条词条及其全部语种的译文（点击后先确认）"
+                         aria-label="@($"删除词条 {EntryMatrix.DisplayKey(Entry)}")"
+                         IconName="mdi-delete-outline"
+                         OnClick="@(() => OnRequestDelete.InvokeAsync())" />
             </div>
         }
     </td>
@@ -199,6 +211,16 @@
 @code {
     /// <summary>单元格编辑：语种 + 新文本。</summary>
     public readonly record struct CellEdit(string Culture, string Value);
+
+    /// <summary>含换行译文的格子在矩阵里只读：悬停说明为什么、怎么改。</summary>
+    private const string MultilineHint = "这条译文含换行，单行输入框装不下（直接改会丢掉换行）。点击或按 Enter 在侧栏里修改";
+
+    /// <summary>译文里有没有换行（\n 或 \r）。</summary>
+    private static bool IsMultiline(string text) => text.AsSpan().IndexOfAny('\n', '\r') >= 0;
+
+    /// <summary>把换行画成「 ⏎ 」，让一行里能读出原来的分行；\r\n 只算一个换行。</summary>
+    private static string FlattenLines(string text) =>
+        text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", " ⏎ ");
 
     /// <summary>「待复核」标签的悬停说明：先说降级原因，再指路确认 / 修改的操作方式。</summary>
     private static string ReviewHint(string? comment) =>
@@ -266,6 +288,12 @@
     [Parameter] public EventCallback<bool> OnRequestAi { get; set; }
 
     [Parameter] public EventCallback OnRequestDelete { get; set; }
+
+    /// <summary>
+    /// 请求打开侧栏编辑抽屉（点击 / Enter 含换行译文的格子时）。参数 = 本行此刻尚未保存的草稿（语种 → 文本，副本）：
+    /// 抽屉以它们为初始值，用户在别的格子里敲到一半再点这种格子不会丢内容；取消抽屉不动这些草稿。
+    /// </summary>
+    [Parameter] public EventCallback<IReadOnlyDictionary<string, string>> OnRequestEdit { get; set; }
 
     // ------------------------------------------------------------------
     // 单元格草稿：语种 → 用户改过但还没保存的文本。
@@ -338,6 +366,13 @@
     {
         if (e.Key == "Enter")
         {
+            // 含换行的格子只读（没有草稿可保存）：Enter 直接带去侧栏编辑，与点击这个格子等价（键盘用户 Tab 到格子上就能用）
+            if (IsMultiline(SavedText(culture)))
+            {
+                await RequestEditAsync();
+                return;
+            }
+
             await SaveCellAsync(culture);
         }
         else if (e.Key == "Escape")
@@ -345,6 +380,10 @@
             RevertCell(culture);
         }
     }
+
+    /// <summary>打开侧栏编辑抽屉：把本行未保存的草稿以副本交给页面（抽屉里改的是副本，取消不影响这里的草稿）。</summary>
+    private Task RequestEditAsync() =>
+        OnRequestEdit.InvokeAsync(new Dictionary<string, string>(_drafts, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>保存这一格：交给页面写库（页面负责就地替换词条与增量校验）。</summary>
     private async Task SaveCellAsync(string culture)
@@ -390,6 +429,8 @@
     }
 
     internal Task SimulateSave(string culture) => SaveCellAsync(culture);
+
+    internal Task SimulateKeyDown(string culture, string key) => OnCellKeyDownAsync(culture, new KeyboardEventArgs { Key = key });
 
     internal bool PendingReported => _pendingReported;
 

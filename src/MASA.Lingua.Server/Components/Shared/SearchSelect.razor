@@ -1,0 +1,76 @@
+@typeparam TItem
+
+@* 可输入搜索的单选框，给「值不能为空」的场景用（顶栏的项目 / 应用切换器）：
+   项目、应用动辄几十上百个，逐个翻下拉太慢，键入几个字就能把列表收窄；列表本身、键盘（↑↓ / Enter / Tab / Esc）
+   与焦点管理都由 MAutocomplete 承担，这里只补一件它不管的事——「把输入框删光」：
+
+   Masa 的单选 MAutocomplete 把输入框文字删光视为「删掉当前选中项」（Vuetify 的行为），ValueChanged 收到 null。
+   范围不能为空，这个空值不能原样交给页面：项目被清成空，应用下拉随之消失，而页面内容其实还停在旧应用上。
+   所以空值在这里吃掉、只记一笔；用户随后选了新项就照常通知；直接离开输入框（失焦）则重建一次组件，
+   让它按 Value 重新显示当前选中项（组件自己的失焦回填只处理「输入框里还有字」的情况，空的它不管）。
+   过滤用组件默认规则（不区分大小写、只匹配看得见的名称）：应用 Identity 里常带 Web / Host 之类的通用词，
+   放进匹配范围会让按名称搜索时冒出一堆无关项。 *@
+<MAutocomplete @key="_epoch" TItem="TItem" TItemValue="string" TValue="string"
+               Items="Items" ItemText="ItemText" ItemValue="ItemValue"
+               Value="@Value" ValueChanged="OnValueChanged" OnBlur="OnBlur"
+               NoDataText="@NoDataText" Label="@Label"
+               Dense Outlined HideDetails="true" Class="@Class" />
+
+@code {
+    /// <summary>候选项。请传稳定的集合实例：每次渲染都 new 一份，组件会把过滤结果整个重算。</summary>
+    [Parameter, EditorRequired] public IList<TItem> Items { get; set; } = [];
+
+    /// <summary>候选项的显示文字（也是搜索匹配的文字）。</summary>
+    [Parameter, EditorRequired] public Func<TItem, string> ItemText { get; set; } = default!;
+
+    /// <summary>候选项的取值（<see cref="Value"/> 与它比对）。</summary>
+    [Parameter, EditorRequired] public Func<TItem, string> ItemValue { get; set; } = default!;
+
+    /// <summary>当前选中项的取值。</summary>
+    [Parameter] public string? Value { get; set; }
+
+    /// <summary>选中了另一项：只会收到非空的新取值。</summary>
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    [Parameter] public string? Label { get; set; }
+
+    /// <summary>输入的搜索词没有任何匹配时列表里显示的文案。</summary>
+    [Parameter] public string? NoDataText { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    /// <summary>每次加一就让 MAutocomplete 换一个新实例（<c>@key</c>），把它的内部状态整个重置回 <see cref="Value"/>。</summary>
+    private int _epoch;
+
+    /// <summary>用户把输入框删光过，且之后还没选新项。</summary>
+    private bool _cleared;
+
+    internal Task OnValueChanged(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            _cleared = true;
+            return Task.CompletedTask;
+        }
+
+        _cleared = false;
+
+        // 清空后又选回原来的那一项：对页面没有任何变化，不通知（否则项目下拉会把应用重置到该项目的第一个）
+        return string.Equals(value, Value, StringComparison.Ordinal)
+            ? Task.CompletedTask
+            : ValueChanged.InvokeAsync(value);
+    }
+
+    /// <summary>
+    /// 失焦。点列表项不会触发它（Masa 对列表的 mousedown 做了 preventDefault，焦点不离开输入框），
+    /// 所以不会抢在「点选」之前把组件重建掉。
+    /// </summary>
+    private void OnBlur()
+    {
+        if (_cleared)
+        {
+            _cleared = false;
+            _epoch++;
+        }
+    }
+}

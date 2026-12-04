@@ -55,6 +55,32 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 
 未处理异常会在 `/data/dumps` 产 minidump、在 `/data/logs` 产 `crash.log`；文件日志按天滚动（保留 14 份、单份 50MB 上限），事故回放不随 Pod 重启丢失。
 
+## AI 翻译（可选）
+
+管理后台的「AI 补全」「AI 重新翻译」会调用 `Lingua:AI` 配置的 OpenAI 兼容 Chat Completions 端点（环境变量 `Lingua__AI__*`）。调用失败一律带着模型、主机与原因显示出来，不写入任何译文，也不会用本地内容兜底。
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `Endpoint` | `https://api.openai.com/v1` | 任意 OpenAI 兼容服务的根地址（vLLM、llama.cpp、Docker Model Runner、Ollama `/v1` 等） |
+| `ModelId` | `gpt-4o-mini` | 以服务端 `/v1/models` 列出的名字为准；名字对不上是 404，界面会直接显示 |
+| `PromptMode` | `Chat` | `Chat`：通用对话模型，词条按 JSON 批量发送。`Translation`：专用翻译模型（如 Hy-MT3），一条词条 × 一个语种一次请求，使用模型官方提示模板 |
+| `BatchSize` | `20` | `Chat` 模式每次请求携带的词条数；`Translation` 模式不起作用 |
+| `MaxConcurrency` | `2` | 同时在途的模型请求数，整站共享。会把并发请求排队的本地服务请设为 `1`（排队时间也算进超时） |
+| `RequestTimeoutSeconds` | `180` | 单次模型请求的网络超时 |
+| `Temperature`、`TopP`、`MaxOutputTokens` | 不发送（`Translation` 模式：`0.7`、`0.6`、`2048`） | 配置了或由 `Translation` 默认值提供时才随请求发送 |
+| `TopK` | 不发送 | 不是 OpenAI 标准字段：llama.cpp / vLLM / mlx-lm 认得，严格校验的服务（如 OpenAI 官方）会返回 400。只在配置时发送 |
+
+### 专用翻译模型（Hy-MT3）
+
+```json
+{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx", "PromptMode": "Translation" } } }
+```
+
+- 先在端点上部署该模型，并确认它出现在所配置端点自己的 `GET /v1/models` 里（主机和端口都要一致——同一台机器另一个端口上的模型不算）；在此之前所有 AI 操作都会以可见的 404 失败。
+- `Translation` 模式下每次请求只带一条词条、一个目标语种，按 [Hy-MT3 模型卡](https://huggingface.co/tencent/Hy-MT3-7B)里的 Default / Terminology / Personalization 模板组织：上下文、占位符、HTML 标签、最大长度与术语规则写成编号的翻译任务，目标语言写全称（"Traditional Chinese"，而不是 `zh-TW`）。回复即译文（会剥掉 `<think>` 块与代码围栏）。违反阻断级规则的译文会重新生成一次，仍不合格就以「待复核」入库。
+- 吞吐：一次操作会发出 `词条数 × 语种数` 次请求，同一时刻最多 `MaxConcurrency` 个——200 条词条补 3 个语种就是 600 次请求。只有服务端真的并行处理请求时才值得调大 `MaxConcurrency`。
+- 模型卡对 7B 的采样建议是 `temperature 0.7、top_p 0.6、top_k 20、repetition_penalty 1.05`：前两项是 `Translation` 模式的默认值；服务端接受 `top_k` 时可把 `TopK` 设为 `20`；`repetition_penalty` 不是 OpenAI 字段，请在服务端按模型的默认生成参数配置。
+
 ## 访问模型
 
 - 机器**读**端点（`/i18n/*`、manifest、术语库、SSE）匿名且 CORS 全开（`Access-Control-Allow-Origin: *`，暴露 `ETag`）。请部署在受控网段；发布产物公开是设计决定。

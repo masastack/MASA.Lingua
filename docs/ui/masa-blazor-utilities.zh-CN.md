@@ -54,14 +54,11 @@ rg -o '\.m-application \.pa-4\{[^}]*\}' path/to/masa-blazor.min.css
 | `w-*` `h-*` `min-w-*` `min-h-*` `max-w-*` `max-h-*` | [sizing](https://v3.vuetifyjs.com/en/styles/sizing/) | 0 | 组件 `Width` / `Height` / `MaxWidth` 属性、`fill-height` |
 | `gap-*` `ga-*` `gr-*` | [spacing](https://v3.vuetifyjs.com/en/styles/spacing/) | 0 | `ma-*` / `pa-*`，或白名单几何类 |
 
-另外这些**语义色工具类也不存在**（只有 Material 调色板 `red--text` 之类存在）：
+另外 `bg-primary` / `bg-surface` 这类 `bg-*` 语义背景类**不存在**（`masa-blazor.min.css` 里只有 Material 调色板 `red--text` 之类的固定色）。
+`primary--text` / `error--text` 等 `*--text`，以及 `.primary` / `.error` 等背景类，同样不在 `masa-blazor.min.css` 里：它们由 MApp 启动后用 JS 注入的主题样式表提供（读 `--m-theme-*`，换肤会跟随），
+所以静态扫 CSS 文件会误判成「不存在」——但**优先走组件的 `Color` 属性**，不要手写这些类名。
 
-```
-primary--text  secondary--text  accent--text  error--text
-warning--text  success--text    info--text    bg-primary  bg-surface
-```
-
-> 颜色请走 MASA 组件的 `Color` 属性（`Primary` / `Error` / `Success` / `Info` / `Warning` / `Grey`），
+> 颜色请走 MASA 组件的 `Color` 属性（**小写**：`primary` / `error` / `success` / `info` / `warning` / `grey`，见 §11.3），
 > 或 `text--primary` / `text--secondary` / `text--disabled`（§11）。
 
 ### 0.5 断点
@@ -579,7 +576,7 @@ Masa **没有** `gap-*`。flex 子项间距两条路：
 
 ## §11 语义色与强调
 
-`检索键`：颜色 强调 次级 禁用 emphasis text--secondary text--disabled Color 属性
+`检索键`：颜色 强调 次级 禁用 emphasis text--secondary text--disabled Color 属性 按钮 层级 Variant Outlined Text
 
 ### 11.1 存在性表
 
@@ -591,35 +588,62 @@ Masa **没有** `gap-*`。flex 子项间距两条路：
 
 这三个是**唯一推荐的文字着色工具类**：它们读通道令牌，换肤自动跟随。
 
-### 11.2 不存在的语义色工具类
+### 11.2 不要手写固定色的工具类
 
 ```
-primary--text   secondary--text   accent--text
-error--text     warning--text     success--text    info--text
-bg-primary      bg-surface
+bg-primary      bg-surface        （不存在）
+red--text       grey lighten-2    （存在，但是 Material 固定色）
 ```
 
-Masa 里只有 **Material 调色板**的固定色（`red--text`、`grey lighten-2` 等，见 JSON 的 `palette` 族）。它们写死 Material 色值、**与主题无关**，换肤不跟随，因此**不要用于语义**。
+`bg-*` 语义背景类不存在；Material **调色板**的固定色（`red--text`、`grey lighten-2` 等，见 JSON 的 `palette` 族）存在，但它们写死 Material 色值、**与主题无关**，换肤不跟随，因此**不要用于语义**。
 
 | 用法 | 结果 |
 |---|---|
 | `class="red--text"` 表示「错误」 | 皮肤换成绿色主题时仍是 Material 红——语义与主题脱节 |
-| `<MChip Color="Error">` | 映射到 `--m-theme-error`，皮肤可覆盖 ✅ |
+| `<MChip Color="error">` | 映射到 `--m-theme-error`，皮肤可覆盖 ✅ |
 
-### 11.3 正确做法：用组件 `Color` 属性
+### 11.3 正确做法：用组件 `Color` 属性（主题色名必须小写）
 
 ```razor
-<MChip Color="Warning">待复核</MChip>
-<MButton Color="Primary">发布</MButton>
+<MChip Color="warning">待复核</MChip>
+<MButton Color="primary">发布</MButton>
 <MAlert Type="@AlertTypes.Error">…</MAlert>
-<MIcon Color="Success">mdi-circle</MIcon>
+<MIcon Color="success">mdi-circle</MIcon>
 ```
 
-合法值：`Primary` / `Secondary` / `Accent` / `Error` / `Info` / `Success` / `Warning` / `Grey` 及 Material 色名。
+合法值（主题色，小写）：`primary` / `secondary` / `accent` / `error` / `info` / `success` / `warning` 及 Material 色名（`grey` 等，固定色）。
 
-组件 `Color` 最终映射到 `--m-theme-*` 通道，皮肤可覆盖。
+组件的主题色最终映射到 `--m-theme-*` 通道，皮肤可覆盖。
 
-### 11.4 需要自定义颜色时的唯一写法
+> **大小写是硬性的。** Masa 把 `Color` 的值**原样**当 CSS 类名（`Color="Primary"` → `class="Primary"`），
+> 而 MApp 注入的主题样式表里只有小写的 `.primary` / `.error` / `.success` / `.warning` / `.info`；
+> 标准模式下 CSS 类选择器区分大小写，所以 `Color="Primary"` 不会报错、也不会着色——
+> 主按钮是白底、错误 / 成功 / 警告 chip 与完成度条是灰色（这里曾经全站都是这种写法，语义色整体失效）。
+> 同理，C# 里拼出来的色名（三元表达式、图例）也必须小写。
+> 守卫：[`MasaParameterGuardTests`](../../tests/MASA.Lingua.Tests/MasaParameterGuardTests.cs) 的
+> `Theme_Color_Names_Passed_To_Masa_Components_Should_Be_Lowercase` 会扫 `Components/` 下所有 .razor / .cs 里的 `"Primary"` / `"Error"` … 字面量，出现即失败。
+
+### 11.4 按钮层级（强调只靠组件参数）
+
+页面上的按钮按**重要性**分档，档位只由 `MButton` 的布尔参数表达——不写任何自有 CSS，皮肤包覆盖 `--m-theme-*` 后各档同步换肤：
+
+| 档位 | 参数 | 用在哪 | 本项目示例 |
+|---|---|---|---|
+| 主要（一个区域至多一个） | `Color="primary"`（实心） | 这一屏最该点的提交型动作 | 发布、保存、新增术语 |
+| 次要 | `Outlined`（描边；要强调时再加 `Color="primary"`） | 常用、但不是终点的动作 | 运行检查、AI 批量补全、新增词条、刷新、下载 ZIP；词条行的「AI 补全」图标按钮（有事可做时才出现；出现时静止态就是按钮，不靠悬停才出现；图标加待补数量，不写文字。不用 `MBadge`：它的角标绝对定位在按钮外侧，会压住相邻按钮） |
+| 低调 | `Text`（无底无框；破坏性动作加 `Color="error"`） | 行内、链接式、取消 / 收起类动作 | 撤销、收起、取消、放弃全部、在矩阵中定位；术语库行内的编辑、删除；词条行的「AI 重新翻译」「删除」图标按钮（直接摆在行内，不收进「⋯」菜单） |
+| 图标 | `Icon` + `aria-label` | 工具栏里的「更多」「关闭」「显示 / 隐藏」；行内空间紧张的动作 | 页头「更多」、发布链接；词条矩阵操作列的「AI 重新翻译」与「删除」（28px 图标，连同「AI 补全」一起替代原先近 200px 的三个中文文字按钮） |
+
+补充约定：
+
+- 前置图标用 `LeftIconName="mdi-…"`，不手写 `<MIcon Left>` 子节点；
+- 忙碌态用 `Disabled` + 进行时文案（如「AI 处理中…」），不另加 loading 样式；
+- **`MButton` 没有 `Variant` 参数。** Vuetify 3 的 `variant="text|outlined|plain"` 在 Masa.Blazor 1.x 里是三个独立的布尔参数 `Text` / `Outlined` / `Plain`。写 `Variant="Text"` 不会报错，只会被当成无效的 HTML 属性透传，按钮停在默认的灰色实心——曾有 20 处这样的写法，整套按钮层级因此失效；
+- 图标按钮的无障碍名称写 HTML 属性 `aria-label="…"`；`AriaLabel="…"` 在 Masa 组件上会渲染成无效的 `arialabel`（我们自己的 `CultureSelect` 另有同名参数，不受影响）。
+
+守卫：[`MasaParameterGuardTests`](../../tests/MASA.Lingua.Tests/MasaParameterGuardTests.cs) 会扫描 `src/**/*.razor` 里所有 `M*` 组件上大写开头的属性，对照 `Masa.Blazor` 程序集的真实参数，出现未知参数即失败（白名单：`Role`；泛型组件的 `TItem` / `TValue` / `TItemValue` 按各组件真实的类型实参判定，例如 `MTextarea` 与 `MCombobox` 都没有 `TItemValue`）。
+
+### 11.5 需要自定义颜色时的唯一写法
 
 白名单 CSS 里：
 
@@ -665,6 +689,7 @@ Masa 里只有 **Material 调色板**的固定色（`red--text`、`grey lighten-
 | `rounded-lg` 做视觉圆角 | B 级，皮肤不跟随 | 组件 `Rounded` 属性 |
 | 同一属性既写工具类又写白名单 CSS | 后者被 `!important` 压过 | 只留一处 |
 | 写 `w-100` / `gap-4` / `border-sm` | Masa 不存在，静默失效 | 见 §0.4 |
+| `<MButton Variant="Text">` / `AriaLabel=` / `MTextField Immediate=` | 这些**不是** Masa.Blazor 1.x 的参数，Blazor 当成 HTML 属性透传，没有任何报错，样式与行为都不生效 | `Text` / `Outlined`（§11.4）、`aria-label`；`MasaParameterGuardTests` 会拦截 |
 
 ---
 
@@ -678,15 +703,15 @@ Masa 里只有 **Material 调色板**的固定色（`red--text`、`grey lighten-
 | `pre.code` | JSON 预览块：滚动 + 最大高度 + 描边 | 是（token） |
 | `.lingua-matrix td` | 表格单元格垂直居中（`MSimpleTable` 无此属性） | 否 |
 | `.lingua-matrix th.ai-col` / `td.ai-col` | 粘性 AI 列：`position: sticky` + 背景（Masa 无 `position-*`） | 是（token） |
-| `.cell` / `.cell-input` | 原生 `<input>` 的编辑形态；键击级性能优化依赖原生 input，不能用 `MTextField` | 是（token） |
+| `.cell` / `.cell-input` | 原生 `<input>` 的编辑形态（静止虚线 → 悬停实线 → 聚焦主色）；键击级性能优化依赖原生 input，不能用 `MTextField`；含换行译文的只读格带手形光标（点它去侧栏编辑） | 是（token） |
 | `.cell-actions` / `.cell-notes` | 单元格内「保存 / 撤销」条与备注的缩进几何 | 否 |
-| `.ctx-inline` / `.ctx-input` | 「上下文与约束」副行（虚线→实线） | 是（token） |
+| `.lingua-detail` | 词条列详情副行的折叠：`max-height` + `overflow`（悬停整行 / `:focus-within` 展开；`display:none` 会把输入框摘出 Tab 序列） | 否 |
+| `.ctx-inline` / `.ctx-input` | 「上下文与约束」副行：与 `.cell-input` 共用交互，只覆写高度 / 字号 / 行内 flex 间距 | 否 |
 | `.boot-splash` / `.ai-spinner` | 电路建立前的静态占位（此时主题变量还没注入） | 是（带功能性回退） |
 | `.lingua-stack` / `.lingua-stack-tight` | flex column + gap（Masa 无 `gap-*`） | 否 |
 | `.lingua-toolbar` | flex wrap + 水平/垂直 gap（同上） | 否 |
 | `.lingua-shell` | 内容栏线：`max-width: 1560px`（Masa 无 sizing 工具类） | 否 |
 | `.lingua-page-head` | 页头两列：标题在左、操作在右，窄屏换行 | 否 |
-| `.lingua-metrics` / `.lingua-metric` | 分隔式指标条（app-screens §5 的 KPI 形态） | 是（token） |
 | `.lingua-culture-field` | 横幅 / 表单行里的语种选择器宽度范围（`MAutocomplete` 默认撑满整行；Masa 无 `width` / `max-width` 工具类） | 否 |
 | `.lingua-bar` | 堆叠完成度条的几何（高度/圆角/裁剪） | 否 |
 | `.lingua-num` | `font-variant-numeric: tabular-nums`（数字对齐） | 否 |
@@ -709,6 +734,7 @@ Masa 里只有 **Material 调色板**的固定色（`red--text`、`grey lighten-
 | `.sr-only` | 内置 `d-sr-only` 等价，且是全局作用域 |
 | `.zero` | 从未有规则（`LocalTime.razor` 里的死类） |
 | `.key` / `.act` | 从未有规则（表格单元格上的死类） |
+| `.lingua-metrics` / `.lingua-metric` / `.lingua-metric-value` | 语种完成度改成默认折叠的一行摘要（`MChip Small Tonal` 图例），分隔式指标条不再使用 |
 
 ---
 

@@ -12,7 +12,7 @@
         <h1 class="text-h5 mb-1">术语库</h1>
         <p class="text-body-2 mb-0 text--secondary">@Lede</p>
     </div>
-    <MButton Color="Primary" OnClick="StartCreate">新增术语</MButton>
+    <MButton Color="primary" LeftIconName="mdi-plus" OnClick="StartCreate">新增术语</MButton>
 </div>
 
 @if (!string.IsNullOrEmpty(_statusMessage))
@@ -91,8 +91,8 @@
                 </div>
 
                 <div class="d-flex justify-end mt-4">
-                    <MButton OnClick="CancelEdit">@(_editingId is null ? "收起" : "取消编辑")</MButton>
-                    <MButton Color="Primary" Type="submit" Class="ml-2">@(_editingId is null ? "添加术语" : "保存修改")</MButton>
+                    <MButton Text OnClick="CancelEdit">@(_editingId is null ? "收起" : "取消编辑")</MButton>
+                    <MButton Color="primary" Type="submit" Class="ml-2">@(_editingId is null ? "添加术语" : "保存修改")</MButton>
                 </div>
             </form>
         </MCardText>
@@ -101,8 +101,8 @@
 
 <div class="d-flex align-center flex-wrap mb-6">
     <MButtonGroup Dense aria-label="术语作用域">
-        <MButton Color="Primary" Outlined="@(ScopeProject is not null)" OnClick="@(() => SetScopeAsync(false))">全局术语</MButton>
-        <MButton Color="Primary" Outlined="@(ScopeProject is null)"
+        <MButton Color="primary" Outlined="@(ScopeProject is not null)" OnClick="@(() => SetScopeAsync(false))">全局术语</MButton>
+        <MButton Color="primary" Outlined="@(ScopeProject is null)"
                  Disabled="@(CurrentProject is null)"
                  title="@(CurrentProject is null ? "请先在顶栏选择一个项目" : null)"
                  OnClick="@(() => SetScopeAsync(true))">
@@ -143,7 +143,7 @@ else
             @foreach (var c in _compliance)
             {
                 <MChip Small Tonal="@(c.Percent is not null)"
-                        Color="@(c.Percent is null ? "" : c.Percent >= 100 ? "Success" : c.Percent >= 80 ? "Warning" : "Error")"
+                        Color="@(c.Percent is null ? "" : c.Percent >= 100 ? "success" : c.Percent >= 80 ? "warning" : "error")"
                         title="@(c.Checked == 0 ? "没有受约束的术语命中" : $"{c.Followed}/{c.Checked} 遵循")">
                     @UiText.Locale(c.Culture) @(c.Percent is null ? "—" : $"{c.Percent}%")
                 </MChip>
@@ -200,8 +200,8 @@ else
                             <td class="text-right">@RefCount(t)</td>
                             <td>@t.Description</td>
                             <td class="text-right text-no-wrap">
-                                <MButton Small Variant="Text" OnClick="@(() => StartEdit(t))">编辑</MButton>
-                                <MButton Small Variant="Text" Color="Error" OnClick="@(() => DeleteTermAsync(t))">删除</MButton>
+                                <MButton Small Text OnClick="@(() => StartEdit(t))">编辑</MButton>
+                                <MButton Small Text Color="error" OnClick="@(() => DeleteTermAsync(t))">删除</MButton>
                             </td>
                         </tr>
                     }
@@ -260,7 +260,7 @@ else
                                     }
                                     else
                                     {
-                                        <MChip Small Color="Success">生效中</MChip>
+                                        <MChip Small Color="success">生效中</MChip>
                                     }
                                 </td>
                             </tr>
@@ -320,7 +320,7 @@ else
                                 {
                                     @foreach (var culture in hit.ViolatedCultures)
                                     {
-                                        <MChip Small Color="Error" Class="mr-1 mb-1">@culture 未遵循</MChip>
+                                        <MChip Small Color="error" Class="mr-1 mb-1">@culture 未遵循</MChip>
                                     }
                                 }
                             </td>

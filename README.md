@@ -24,7 +24,7 @@ No runtime dependencies on the platform: after startup, clients read versioned s
 - **Static bundles with strong ETags** — publishing produces immutable `{culture}.json` files served with `ETag` + `Cache-Control: no-cache`; unchanged requests get `304`. No stale caches, no extra publish-to-client latency.
 - **Hot updates over SSE** — every publish event carries `projectCode`, per-culture ETags and `versionHash`; clients skip unchanged cultures and reconcile on a fixed idle interval even if an event is missed.
 - **Layered fallback** — global shared namespaces (`common` / `errors`) merge with per-project namespaces; unpublished translations fall back to the source culture.
-- **AI-assisted translation** — batch translation through [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/conceptual-overview) (any OpenAI-compatible endpoint, e.g. local Ollama), with deterministic validation before results are accepted.
+- **AI-assisted translation** — translation through [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/conceptual-overview) (any OpenAI-compatible endpoint, e.g. local Ollama) with general chat models or dedicated translation models such as Hy-MT3 ([setup](docs/deployment.md#ai-translation-optional)), with deterministic validation before results are accepted.
 - **Glossary enforcement** — mandatory terms are validated on entry and at publish time, with compliance reporting.
 - **Deterministic publishing** — bundle bytes and ETags are reproducible: the same input always yields the same output, and a server restart restores published bundles byte-for-byte from database snapshots.
 - **Missing-key telemetry** — server-side SDKs report missing keys back to the platform (authenticated with project write keys).

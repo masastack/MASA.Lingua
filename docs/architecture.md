@@ -48,7 +48,7 @@ flowchart TB
 | Project | TFM | Role |
 |---|---|---|
 | `MASA.Lingua.Core` | net8.0; net10.0 | Domain model, bundle compiler, JSON converter, deterministic validation. Shared by server and client SDKs, therefore dual-target and restricted to net8-available APIs. |
-| `MASA.Lingua.AI` | net10.0 | AI batch translation over `Microsoft.Extensions.AI` (any OpenAI-compatible endpoint). |
+| `MASA.Lingua.AI` | net10.0 | AI translation over `Microsoft.Extensions.AI` (any OpenAI-compatible endpoint): JSON batches for general chat models, or one request per entry with the model's official prompt templates for dedicated translation models such as Hy-MT3 (`Lingua:AI:PromptMode`, see [deployment](deployment.md#ai-translation-optional)). |
 | `MASA.Lingua.Server` | net10.0 | Blazor admin UI, distribution endpoints, publishing, SSE broadcasting, AI orchestration. |
 | `MASA.Lingua.Storage.EfCore` | net10.0 | EF Core repositories with a read cache, seeding, JSON column converters. |
 | `MASA.Lingua.Storage.Migrations.PostgreSql` | net10.0 | EF migrations (PostgreSQL is the only supported database). |

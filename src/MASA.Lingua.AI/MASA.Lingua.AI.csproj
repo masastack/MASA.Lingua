@@ -12,4 +12,8 @@
   <ItemGroup>
     <ProjectReference Include="..\MASA.Lingua.Core\MASA.Lingua.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 翻译模型的提示模板是逐字对照官方文档的契约，测试直接断言模板文本，不必为此把它公开 -->
+    <InternalsVisibleTo Include="MASA.Lingua.Tests" />
+  </ItemGroup>
 </Project>
