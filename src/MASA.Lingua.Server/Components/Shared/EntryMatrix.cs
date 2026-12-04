@@ -21,7 +21,7 @@ internal static class EntryMatrix
         || tr.Status is TranslationStatus.Draft or TranslationStatus.NeedsReview;
 
     /// <summary>
-    /// 「重新翻译全部」会覆盖的目标语种：已经人工审核（Approved）且有内容的译文。
+    /// 「AI 重新翻译」会覆盖的目标语种：已经人工审核（Approved）且有内容的译文。
     /// 这决定了点下去要不要弹确认框，行上也会据此显示提示。
     /// </summary>
     public static IReadOnlyList<string> ApprovedCultures(TranslationEntry entry, IReadOnlyList<string> targetCultures) =>
@@ -29,7 +29,7 @@ internal static class EntryMatrix
             .Where(c => EntryTranslations.Find(entry, c) is { Status: TranslationStatus.Approved } tr && !string.IsNullOrWhiteSpace(tr.Text))
             .ToList();
 
-    /// <summary>「重新翻译全部」的悬停说明：点名会被覆盖的语种，让用户点之前就知道这一步会弹确认。</summary>
+    /// <summary>「AI 重新翻译」的悬停说明：点名会被覆盖的语种，让用户点之前就知道这一步会弹确认。</summary>
     public static string OverwriteTitle(IReadOnlyList<string> approvedCultures) =>
         approvedCultures.Count > 0
             ? $"用 AI 重新翻译全部非源语种；会覆盖 {approvedCultures.Count} 项已人工审核的译文（{string.Join("、", approvedCultures)}），点击后先确认再执行"

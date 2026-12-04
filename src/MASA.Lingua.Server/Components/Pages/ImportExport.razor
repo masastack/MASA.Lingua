@@ -34,9 +34,9 @@
         <div class="d-flex align-center flex-wrap">
             @if (_report is { } gate)
             {
-                <MChip Small Color="@(gate.CanPublish ? "Success" : "Error")" Class="mr-3" title="@gate.Summary">@GateLabel(gate)</MChip>
+                <MChip Small Color="@(gate.CanPublish ? "success" : "error")" Class="mr-3" title="@gate.Summary">@GateLabel(gate)</MChip>
             }
-            <MButton Color="Primary" OnClick="PublishAsync" Disabled="@PublishDisabled" title="@PublishTitle">
+            <MButton Color="primary" LeftIconName="mdi-publish" OnClick="PublishAsync" Disabled="@PublishDisabled" title="@PublishTitle">
                 @(_isBusy ? "处理中…" : "发布")
             </MButton>
         </div>
@@ -105,7 +105,7 @@ else
             发布
             @if (_report is { CanPublish: false } blocked)
             {
-                <MChip Small Color="Error" Class="ml-2">阻断 @blocked.Blockers.Count</MChip>
+                <MChip Small Color="error" Class="ml-2">阻断 @blocked.Blockers.Count</MChip>
             }
             else if (_diff is { HasChanges: true } pending)
             {
@@ -129,7 +129,7 @@ else
                             <h2 id="release-title" class="text-h6 mb-1">发布前检查</h2>
                             <span class="text-caption text--secondary">检查即将上线的译文；草稿与待复核按策略不进发布文件</span>
                         </div>
-                        <MButton Small aria-haspopup="dialog" title="决定发布文件里包含哪些译文，以及发布前的门禁条件"
+                        <MButton Small Outlined aria-haspopup="dialog" title="决定发布文件里包含哪些译文，以及发布前的门禁条件"
                                  OnClick="OpenPolicyDrawer">
                             发布策略
                         </MButton>
@@ -214,7 +214,7 @@ else
                                 未通过发布前检查：
                                 @foreach (var blocker in report.Blockers)
                                 {
-                                    <MChip Small Color="Error" Class="ml-2 mb-1">@blocker.Message</MChip>
+                                    <MChip Small Color="error" Class="ml-2 mb-1">@blocker.Message</MChip>
                                 }
                             </MAlert>
 
@@ -231,7 +231,7 @@ else
                                     }
                                 </ul>
                                 @* 明细最多列 8 条，处理还得回矩阵：带着 ?blocking=1 过去，落地就是筛选好的同一批问题 *@
-                                <MButton Small Variant="Text" Class="mt-2"
+                                <MButton Small Text Class="mt-2"
                                          Href="/?blocking=1">
                                     到词条矩阵处理这 @report.BlockingIssues.Count 处
                                 </MButton>
@@ -302,7 +302,7 @@ else
                                 <div class="text-caption text--secondary mt-1" Role="status">
                                     已读取 @_pendingFiles.Count 个文件（共 @FormatSize(_pendingFiles.Sum(f => f.Bytes.Length))），导入将使用这些文件而不是文本框；
                                     默认语种 <code>@EffectiveDefaultCulture</code> 的文件自动排在最前，重新选择会替换这一批。
-                                    <MButton Small Variant="Text" OnClick="ClearFiles">改用文本框</MButton>
+                                    <MButton Small Text OnClick="ClearFiles">改用文本框</MButton>
                                 </div>
                                 <MSimpleTable Dense Class="mt-2" aria-label="待导入文件与导入顺序">
                                     <thead>
@@ -335,7 +335,7 @@ else
                                                 </td>
                                                 <td class="text-right lingua-num">@FormatSize(file.Bytes.Length)</td>
                                                 <td class="text-right">
-                                                    <MButton Small Variant="Text" OnClick="@(() => RemoveFile(file))" aria-label="@($"移除 {file.Name}")">移除</MButton>
+                                                    <MButton Small Text OnClick="@(() => RemoveFile(file))" aria-label="@($"移除 {file.Name}")">移除</MButton>
                                                 </td>
                                             </tr>
                                         }
@@ -365,7 +365,7 @@ else
                                     </div>
                                 </div>
                             </div>
-                            <MTextarea TValue="string" @bind-Value="_jsonText" Rows="8" Dense Outlined spellcheck="false"
+                            <MTextarea @bind-Value="_jsonText" Rows="8" Dense Outlined spellcheck="false"
                                        Label="或直接粘贴现有 JSON"
                                        Hint="@($"最多 {PasteMaxChars / 10000} 万字符，更大的文件请用上方文件选择")" PersistentHint="true"
                                        maxlength="@PasteMaxChars" />
@@ -378,7 +378,7 @@ else
 
                         <div class="d-flex align-center justify-space-between flex-wrap">
                             <MSwitch TValue="bool" @bind-Value="_publishAfterImport" Label="导入后立即发布" />
-                            <MButton Color="Primary" Type="submit" Disabled="@(_isBusy || !CanSubmitImport)">
+                            <MButton Color="primary" Type="submit" Disabled="@(_isBusy || !CanSubmitImport)">
                                 @(_pendingFiles.Count > 1 ? $"解析并导入 {_pendingFiles.Count} 个文件" : "解析并导入")
                             </MButton>
                         </div>
@@ -440,9 +440,9 @@ else
                                         <td><LocalTime Value="s.PublishedAt" Format="seconds" /></td>
                                         <td class="text-no-wrap">
                                             <code>@s.VersionHash</code>
-                                            @if (isCurrent) { <MChip Small Color="Success" Class="ml-1">线上</MChip> }
+                                            @if (isCurrent) { <MChip Small Color="success" Class="ml-1">线上</MChip> }
                                             @if (s.Kind == SnapshotKind.Rollback) { <MChip Small Class="ml-1">回滚</MChip> }
-                                            @if (s.Forced) { <MChip Small Color="Warning" Class="ml-1" title="@s.ForceReason">强制发布</MChip> }
+                                            @if (s.Forced) { <MChip Small Color="warning" Class="ml-1" title="@s.ForceReason">强制发布</MChip> }
                                         </td>
                                         <td>
                                             @s.ReleaseNote
@@ -463,12 +463,12 @@ else
                                             }
                                             else if (_rollbackConfirmId == s.Id)
                                             {
-                                                <MButton Small Color="Primary" OnClick="@(() => RollbackAsync(s.Id))" Disabled="@_isBusy">确认回滚</MButton>
-                                                <MButton Small Variant="Text" OnClick="@(() => _rollbackConfirmId = null)">取消</MButton>
+                                                <MButton Small Color="primary" OnClick="@(() => RollbackAsync(s.Id))" Disabled="@_isBusy">确认回滚</MButton>
+                                                <MButton Small Text OnClick="@(() => _rollbackConfirmId = null)">取消</MButton>
                                             }
                                             else
                                             {
-                                                <MButton Small Variant="Text" OnClick="@(() => _rollbackConfirmId = s.Id)">回滚到此版本</MButton>
+                                                <MButton Small Text OnClick="@(() => _rollbackConfirmId = s.Id)">回滚到此版本</MButton>
                                             }
                                         </td>
                                     </tr>
@@ -501,7 +501,7 @@ else
                             <h2 id="delivery-title" class="text-h6 mb-1">业务端采用情况</h2>
                             <span class="text-caption text--secondary" title="实例通过 X-Lingua-Client / X-Lingua-Version 请求头自报，仅统计最近 24 小时活跃的实例；重启服务后清空">最近 24 小时</span>
                         </div>
-                        <MButton Small OnClick="RefreshAdoption">刷新</MButton>
+                        <MButton Small Outlined OnClick="RefreshAdoption">刷新</MButton>
                     </div>
 
                     <div class="mb-4 text-body-2">当前在用的版本 <b class="lingua-num">@_adoption.TotalInstances</b> 个实例</div>
@@ -527,8 +527,8 @@ else
                                     <tr>
                                         <td class="text-no-wrap">
                                             <code>@row.Version</code>
-                                            @if (isOnline) { <MChip Small Color="Success" Class="ml-1">线上</MChip> }
-                                            else if (row.Version != AdoptionTracker.NoVersion) { <MChip Small Color="Warning" Class="ml-1">落后</MChip> }
+                                            @if (isOnline) { <MChip Small Color="success" Class="ml-1">线上</MChip> }
+                                            else if (row.Version != AdoptionTracker.NoVersion) { <MChip Small Color="warning" Class="ml-1">落后</MChip> }
                                         </td>
                                         <td class="text-right lingua-num">@row.Instances</td>
                                         <td class="text-right lingua-num">@(_adoption.TotalInstances == 0 ? 0 : (int)Math.Round(row.Instances * 100.0 / _adoption.TotalInstances))%</td>
@@ -574,7 +574,7 @@ else
                         <MSpacer />
                         @* 走管理后台自己的导出入口（SSO 登录）：浏览器导航带不了 X-Lingua-Key，
                            指向公开的 /api/v1 端点会在配置了 Lingua:Distribution:WriteApiKey 后返回 401 *@
-                        <MButton Href="@($"/admin/projects/{Uri.EscapeDataString(project.Code)}/export-zip")" target="_blank" rel="noopener">下载全语种 ZIP</MButton>
+                        <MButton Outlined Href="@($"/admin/projects/{Uri.EscapeDataString(project.Code)}/export-zip")" target="_blank" rel="noopener">下载全语种 ZIP</MButton>
                     </div>
 
                     @if (!_previewLoaded)
@@ -623,8 +623,8 @@ else
     </ChildContent>
     <FooterContent>
         <div class="lingua-inline-gap">
-            <MButton Color="Primary" OnClick="SavePolicyAsync" Disabled="@_isBusy">保存策略</MButton>
-            <MButton OnClick="ClosePolicyDrawer">收起</MButton>
+            <MButton Color="primary" OnClick="SavePolicyAsync" Disabled="@_isBusy">保存策略</MButton>
+            <MButton Text OnClick="ClosePolicyDrawer">收起</MButton>
         </div>
     </FooterContent>
 </SlideOver>

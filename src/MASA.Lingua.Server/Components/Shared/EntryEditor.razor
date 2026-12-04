@@ -1,0 +1,194 @@
+@* 词条编辑抽屉：矩阵里含换行译文的格子（点击或 Enter）打开，一次改这条词条的各语种译文与上下文。
+
+   为什么在行内输入框之外还要一个抽屉：
+   ① 行内输入框是单行 <input>，装不下含换行的译文（HTML 会把换行剥掉，改一次再保存就静默丢换行）；
+      这种格子在矩阵里只读，抽屉里的多行文本框是它唯一的修改路径；
+   ② 顺带：一次对照着改好几个语种、改完统一保存，比逐格「改 → 保存」更顺手。
+   它没有行尾的「编辑」按钮：单行译文直接在格子里改，常驻一个按钮只是多余的入口。
+
+   取舍：
+   - 抽屉里改的是副本（EntryEditForm）。「关 → 开」那一刻按词条当前内容与矩阵行里未保存的草稿重建表单；
+     之后页面的任何重渲染（含词条被后台就地替换）都不会冲掉正在敲的内容。取消 / Esc 什么都不落库，矩阵里的草稿也原样保留。
+   - 只把「改过的」语种交给页面写库：没动的语种不会被连带改写（也就不会误清它们的待复核标记）。
+   - 保存的译文标记为已审核——与矩阵里直接编辑同一语义（单人模式，手工编辑即定稿）。 *@
+@{
+    // 记下「这次渲染呈现的是开还是关」，供 ShouldRender 判断（见 @code）。写在渲染里而不是 OnAfterRender：
+    // 每次真正渲染（含首次）恰好执行一次，且与具体的 Renderer 无关（静态渲染器不会调用 OnAfterRender，测试靠它）。
+    _renderedOpen = Open;
+}
+<SlideOver Open="@Open" Title="编辑词条"
+           Intro="一次修改这条词条的各语种译文与上下文，保存时一起生效。保存的译文会标记为已审核，与矩阵里直接编辑一致。"
+           OnClose="CloseAsync">
+    <ChildContent>
+        @if (Entry is { } entry && _form is { } form)
+        {
+            <div class="lingua-stack-lg">
+                <div>
+                    <div class="text-caption text--secondary mb-1">词条</div>
+                    <div class="d-flex align-center flex-wrap">
+                        <code class="lingua-code mr-2">@EntryMatrix.DisplayKey(entry)</code>
+                        @if (entry.MaxLength is { } maxLength)
+                        {
+                            <MChip Small Class="mr-1" title="超出会在检查里报「超出最大长度」">长度 ≤ @maxLength</MChip>
+                        }
+                        @if (entry.IsAutoReported)
+                        {
+                            <MChip Small Color="warning" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
+                        }
+                    </div>
+                </div>
+
+                @if (ErrorText is { } errorText)
+                {
+                    <MAlert Type="@AlertTypes.Error" Dense Class="mb-0" role="alert">@errorText</MAlert>
+                }
+
+                <MTextField TValue="string" @bind-Value="form.Context" Dense Outlined
+                            Label="上下文与约束（选填）"
+                            Hint="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
+                            PersistentHint="true" />
+
+                @foreach (var culture in Cultures)
+                {
+                    var isSource = EntryTranslations.IsSource(culture, DefaultCulture);
+                    var hint = HintOf(entry, culture, isSource);
+                    <MTextarea Value="@form.ValueOf(culture)"
+                               ValueChanged="@(value => form.Set(culture, value))"
+                               Rows="2" AutoGrow NoResize Dense Outlined
+                               Label="@($"{UiText.Locale(culture)} · {culture}{(isSource ? "（源语言）" : "")}")"
+                               Placeholder="@(string.IsNullOrWhiteSpace(form.ValueOf(culture)) ? "未翻译" : null)"
+                               Hint="@hint"
+                               PersistentHint="@(hint is not null)"
+                               Counter="@CounterOf(entry)"
+                               lang="@culture" spellcheck="false" />
+                }
+            </div>
+        }
+    </ChildContent>
+    <FooterContent>
+        <div class="d-flex align-center lingua-inline-gap">
+            <MButton Color="primary" LeftIconName="mdi-content-save-outline"
+                     Disabled="@(Busy || ChangedCount == 0)" OnClick="SaveAsync">保存</MButton>
+            <MButton Text OnClick="CloseAsync">取消</MButton>
+            <MSpacer />
+            <span class="text-caption text--secondary" role="status">
+                @(ChangedCount == 0 ? "没有修改" : $"{ChangedCount} 处修改未保存")
+            </span>
+        </div>
+    </FooterContent>
+</SlideOver>
+
+@code {
+    [Parameter] public bool Open { get; set; }
+
+    /// <summary>被编辑的词条。关闭后页面可以继续传着它：抽屉收起的动画期间内容不能先消失。</summary>
+    [Parameter] public TranslationEntry? Entry { get; set; }
+
+    /// <summary>全部语种（源语种排第一），与矩阵的列顺序一致。</summary>
+    [Parameter] public IReadOnlyList<string> Cultures { get; set; } = [];
+
+    [Parameter] public string DefaultCulture { get; set; } = "";
+
+    /// <summary>矩阵行上尚未保存的草稿（语种 → 文本）：打开时作为初始值带进来。</summary>
+    [Parameter] public IReadOnlyDictionary<string, string>? Drafts { get; set; }
+
+    /// <summary>页面忙碌（保存中 / AI / 发布）：禁用保存按钮。</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    /// <summary>页面写库失败时的原因：留在抽屉里显示（页面的状态栏被遮罩盖着，用户看不到）。</summary>
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback<EntryEdit> OnSave { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private EntryEditForm? _form;
+    private bool _wasOpen;
+
+    /// <summary>测试入口：当前表单（从未打开过时为 null）。Masa 的输入框值由 JS 回填，静态 HTML 里看不到，只能读表单状态。</summary>
+    internal EntryEditForm? Form => _form;
+
+    /// <summary>测试入口：等价于点「保存」。真实点击由框架在回调结束后补一次重渲染，这里自己补。</summary>
+    internal async Task SimulateSave()
+    {
+        await SaveAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>抽屉自己的校验提示（如源语言文案被清空）；页面写库失败的原因走 <see cref="error"/>。</summary>
+    private string? _localError;
+
+    private string? ErrorText => _localError ?? (string.IsNullOrWhiteSpace(Error) ? null : Error);
+
+    private int ChangedCount => _form?.ChangedCount ?? 0;
+
+    // 收起之后不再跟着页面重渲染：页面的每次刷新（搜索框键击、切页签……）都会路过这个组件，
+    // 而收起的抽屉里那一堆多行文本框没有任何需要刷新的东西。
+    // 放行两种情况：开着（正常跟随）；「刚收起」的那一次（上次渲染呈现的是开，要让抽屉带着完整内容滑出去，而不是先变空）。
+    // 首次渲染由框架无条件放行（抽屉以收起态进 DOM，之后才有滑入动画），不经过这里。
+    private bool _renderedOpen;
+
+    protected override bool ShouldRender() => Open || _renderedOpen;
+
+    protected override void OnParametersSet()
+    {
+        // 只在「关 → 开」的瞬间重建表单：之后页面因任何原因重渲染（词条被后台就地替换、别的语种配置变化……）
+        // 都不能把用户正在敲的内容冲掉。保存是否会覆盖别人的改动由「只提交改过的语种」兜住。
+        // 「开着但还没有表单」（打开时词条尚未就绪）也补建一次。
+        if (Open && (!_wasOpen || _form is null) && Entry is { } entry)
+        {
+            _form = new EntryEditForm(entry, Cultures, DefaultCulture, Drafts);
+            _localError = null;
+        }
+
+        _wasOpen = Open;
+    }
+
+    /// <summary>有最大长度时显示「已输入 / 上限」计数，否则不显示。</summary>
+    private static StringNumberBoolean CounterOf(TranslationEntry entry) =>
+        entry.MaxLength is { } max ? max : false;
+
+    /// <summary>语种下方的一句提示：源语言文案改动的连带影响、待复核原因、源文案已变更。其余不打扰。</summary>
+    private static string? HintOf(TranslationEntry entry, string culture, bool isSource)
+    {
+        if (isSource)
+        {
+            return "源语言文案：修改后，其他语种里已审核 / AI 已译的译文可能被标记为「源文案已变更」，需要重新确认";
+        }
+
+        var translation = EntryTranslations.Find(entry, culture);
+        if (translation is null)
+        {
+            return null;
+        }
+
+        if (translation.Status is TranslationStatus.NeedsReview)
+        {
+            return string.IsNullOrWhiteSpace(translation.ReviewComment)
+                ? "待复核：确认无误后保存即可恢复为已审核"
+                : $"待复核：{translation.ReviewComment}";
+        }
+
+        return translation.IsStaleFor(entry) ? "源文案已变更：这条译文基于旧文案，请对照确认" : null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Busy || _form is null)
+        {
+            return;
+        }
+
+        var (edit, error) = _form.Build();
+        _localError = error;
+        if (error is not null)
+        {
+            return;
+        }
+
+        // 没有任何改动：保存等同于关闭（按钮在没有改动时本就禁用，这里兜住键盘 / 竞态触发）
+        await (edit is null ? CloseAsync() : OnSave.InvokeAsync(edit));
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}

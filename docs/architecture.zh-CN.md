@@ -48,7 +48,7 @@ flowchart TB
 | 工程 | TFM | 职责 |
 |---|---|---|
 | `MASA.Lingua.Core` | net8.0; net10.0 | 领域模型、包编译器、JSON 转换器、确定性校验。服务端与客户端 SDK 共用，因此双目标、只允许 net8 可用 API。 |
-| `MASA.Lingua.AI` | net10.0 | 基于 `Microsoft.Extensions.AI` 的 AI 批量翻译（任意 OpenAI 兼容端点）。 |
+| `MASA.Lingua.AI` | net10.0 | 基于 `Microsoft.Extensions.AI` 的 AI 翻译（任意 OpenAI 兼容端点）：通用对话模型走批量 JSON，专用翻译模型（如 Hy-MT3）按官方提示模板逐条翻译（`Lingua:AI:PromptMode`，见[部署](deployment.zh-CN.md#ai-翻译可选)）。 |
 | `MASA.Lingua.Server` | net10.0 | Blazor 管理后台、分发端点、发布、SSE 广播、AI 编排。 |
 | `MASA.Lingua.Storage.EfCore` | net10.0 | EF Core 仓储（带读缓存）、种子数据、JSON 列转换器。 |
 | `MASA.Lingua.Storage.Migrations.PostgreSql` | net10.0 | EF 迁移（数据库仅支持 PostgreSQL）。 |

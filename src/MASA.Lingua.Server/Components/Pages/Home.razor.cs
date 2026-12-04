@@ -16,7 +16,7 @@ public partial class Home
 {
     private enum MatrixView { Entries, Report }
 
-    private sealed record LegendItem(string Label, int Count);
+    private sealed record LegendItem(string Label, int Count, string Color);
 
     /// <summary>
     /// 数据加载超过这个毫秒数按异常慢处理，升为 Warning（常规加载是 Debug，默认日志不刷屏）。
@@ -95,6 +95,9 @@ public partial class Home
 
     private MatrixView _view = MatrixView.Entries;
     private bool _showAdd;
+
+    /// <summary>语种完成度的「分语种详情」是否展开：默认折叠成一行摘要，把首屏留给矩阵。</summary>
+    private bool _showCoverage;
     private string _selectedNamespaceCode = "";
     private string _searchKeyword = "";
     private bool _onlyNeedsReview;
@@ -350,16 +353,16 @@ public partial class Home
     private string ScopeOf(TranslationEntry entry) => IsSharedEntry(entry) ? WorkspaceScope.Shared : SelectedProjectCode;
 
     /// <summary>
-    /// 完成度指标条的四个格子。**零值也保留**：一个真实的 0 必须显示为 0，
-    /// 而不是让这一格消失（消失会让「待复核 0」看起来像「这个指标不存在」，
-    /// 也会让剩下的格子被拉伸到整行宽）。
+    /// 完成度摘要里的四色图例，颜色与分语种堆叠条的分段一一对应（Success / Info / Warning / Grey，都取自主题通道）。
+    /// **零值也保留**：一个真实的 0 必须显示为 0，而不是让这一项消失
+    /// （消失会让「待复核 0」看起来像「这个指标不存在」）。
     /// </summary>
     private IReadOnlyList<LegendItem> LegendItems =>
     [
-        new LegendItem("已审核", _coverage.Sum(c => c.Approved)),
-        new LegendItem("AI 已译", _coverage.Sum(c => c.Ai)),
-        new LegendItem("待复核", _coverage.Sum(c => c.Review)),
-        new LegendItem("缺失", _coverage.Sum(c => c.Missing)),
+        new LegendItem("已审核", _coverage.Sum(c => c.Approved), "success"),
+        new LegendItem("AI 已译", _coverage.Sum(c => c.Ai), "info"),
+        new LegendItem("待复核", _coverage.Sum(c => c.Review), "warning"),
+        new LegendItem("缺失", _coverage.Sum(c => c.Missing), "grey"),
     ];
 
     protected override async Task OnInitializedAsync()
@@ -423,6 +426,7 @@ public partial class Home
             _statusMessage = null;
             _pendingOverwrite = null;
             _pendingDelete = null;
+            ResetEntryEditor();
             _aiBusy = null;
             _view = MatrixView.Entries;
             ResetLoadedState();
@@ -1092,6 +1096,133 @@ public partial class Home
         _statusMessage = $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束，将随下次翻译与检查生效。";
     }
 
+    // ---- 编辑抽屉：一次改一条词条的各语种译文与上下文（含换行的译文只能在这里改） ----
+    private TranslationEntry? _editingEntry;
+    private IReadOnlyDictionary<string, string>? _editingDrafts;
+    private bool _entryEditorOpen;
+    private bool _entryEditorBusy;
+    private string? _entryEditorError;
+
+    /// <summary>
+    /// 抽屉的「会话号」：每次打开 +1。保存是异步的，用户可能在写库期间关掉抽屉又打开另一条词条，
+    /// 旧保存收尾时只能处理自己那一次会话，不能把新会话的抽屉关掉或写上旧的错误。
+    /// </summary>
+    private int _entryEditorSession;
+
+    private void OpenEntryEditor(TranslationEntry entry, IReadOnlyDictionary<string, string> drafts)
+    {
+        _editingEntry = entry;
+        _editingDrafts = drafts;
+        _entryEditorError = null;
+        _entryEditorSession++;
+        _entryEditorOpen = true;
+    }
+
+    /// <summary>
+    /// 关闭抽屉。保存进行中也照常关：SlideOver 自关（Esc / 遮罩）后必须同步回写 Open，页面若拒绝关闭，
+    /// 抽屉已经收起而页面仍认为它开着，之后再点那些格子就打不开了。保存失败时由 <see cref="OnEntryEditedAsync"/> 改走状态栏提示。
+    /// </summary>
+    private void CloseEntryEditor() => _entryEditorOpen = false;
+
+    /// <summary>清掉抽屉状态：范围切换（换项目 / 共享）后旧词条已不在页面上，抽屉也不该还开着。</summary>
+    private void ResetEntryEditor()
+    {
+        _entryEditorOpen = false;
+        _entryEditorBusy = false;
+        _entryEditorError = null;
+        _editingEntry = null;
+        _editingDrafts = null;
+        _entryEditorSession++;
+    }
+
+    /// <summary>
+    /// 抽屉保存：一次写入改过的语种与上下文（单次事务、单次校验），手工编辑即定稿，标记为已审核。
+    /// 失败时留在抽屉里显示原因，用户的输入不丢；成功后关闭抽屉并就地替换内存词条（矩阵行随之清空对应草稿）。
+    /// </summary>
+    private async Task OnEntryEditedAsync(EntryEdit edit)
+    {
+        if (_editingEntry is not { } opened || _entryEditorBusy)
+        {
+            return;
+        }
+
+        // 抽屉打开期间词条可能已被就地替换（AI 写回、矩阵里别的格子保存……）：以内存里最新的实例为准。
+        // 抽屉只提交「改过的语种」，没动的语种不会被打开时的旧快照覆盖。
+        var entry = _scopeEntries.FirstOrDefault(e => e.Id == opened.Id) ?? opened;
+        var session = _entryEditorSession;
+        _entryEditorBusy = true;
+        _entryEditorError = null;
+
+        string? newSource = null;
+        foreach (var (culture, text) in edit.Translations)
+        {
+            if (IsSourceCulture(culture))
+            {
+                newSource = text;
+            }
+        }
+
+        try
+        {
+            var saved = await Repository.UpsertEntryAsync(
+                ScopeOf(entry),
+                entry.NamespaceCode,
+                entry.Key,
+                newSource ?? entry.SourceText,
+                edit.Context, // null = 上下文没改、保持原值；空串 = 清空
+                entry.MaxLength,
+                edit.Translations.Count > 0 ? new Dictionary<string, string>(edit.Translations, StringComparer.OrdinalIgnoreCase) : null,
+                status: TranslationStatus.Approved,
+                acknowledgeIssues: true);
+
+            // 就地替换内存词条，只重校验这一条；与矩阵里直接保存同一条路径
+            if (ReplaceEntriesInPlace([saved]).Count > 0)
+            {
+                await ReloadAndCheckAsync();
+            }
+            else
+            {
+                RecheckEntries([saved]);
+            }
+
+            if (session == _entryEditorSession)
+            {
+                _entryEditorOpen = false;
+            }
+
+            var parts = new List<string>();
+            if (edit.Translations.Count > 0)
+            {
+                parts.Add($"{string.Join("、", edit.Translations.Keys)} 译文");
+            }
+
+            if (edit.Context is not null)
+            {
+                parts.Add("上下文与约束");
+            }
+
+            _statusMessage = $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}"
+                + (edit.Translations.Count > 0 ? "，发布后将更新至静态 JSON 文件。" : "，将随下次翻译与检查生效。");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "编辑词条失败：{Entry}", EntryDisplayKey(entry));
+            if (session == _entryEditorSession && _entryEditorOpen)
+            {
+                // 抽屉还开着：原因就近显示在抽屉里（页面状态栏被抽屉遮罩盖着），输入原样保留，用户可以改了再试
+                _entryEditorError = $"保存失败：{ex.Message}";
+            }
+            else
+            {
+                ShowStatusError($"保存 [{EntryDisplayKey(entry)}] 失败：{ex.Message}");
+            }
+        }
+        finally
+        {
+            _entryEditorBusy = false;
+        }
+    }
+
     // ---- 删除词条：先弹站内确认；共享词条点名继承项目，让影响面在确认前可见 ----
     private TranslationEntry? _pendingDelete;
 
@@ -1520,7 +1651,7 @@ public partial class Home
         : string.Empty;
 
     /// <summary>
-    /// 「重新翻译全部」会覆盖的目标语种：已经人工审核（Approved）且有内容的译文。
+    /// 「AI 重新翻译」会覆盖的目标语种：已经人工审核（Approved）且有内容的译文。
     /// 这决定了点下去要不要弹确认框；行上的提示用同一份口径（<see cref="EntryMatrix.ApprovedCultures"/>）。
     /// </summary>
     private IReadOnlyList<string> ApprovedCultures(TranslationEntry entry) =>

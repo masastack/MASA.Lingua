@@ -18,29 +18,28 @@
        品牌 logo 在侧栏顶部（MNavigationDrawer PrependContent），顶栏只放操作控件。 *@
     <MAppBar App Flat Height="48">
         @* 窄屏（<md）侧栏折叠为覆盖式抽屉，需要显式入口 *@
-        <MAppBarNavIcon Class="d-md-none" OnClick="@((MouseEventArgs e) => ToggleNav())" AriaLabel="打开导航" />
+        <MAppBarNavIcon Class="d-md-none" OnClick="@((MouseEventArgs e) => ToggleNav())" aria-label="打开导航" />
 
         @if (_pmFailed)
         {
             <span class="text-body-2" title="@_pmError">PM 项目清单不可用</span>
-            <MButton Small Class="ml-2" OnClick="RetryProjectsAsync">重试</MButton>
+            <MButton Small Outlined Class="ml-2" OnClick="RetryProjectsAsync">重试</MButton>
         }
         else
         {
-            @* 项目下拉当前值单独记录（不从应用 Identity 反推）：PM 里同一应用可能挂在多个项目下 *@
-            <MSelect TItem="ScopeOption" TItemValue="string" TValue="string"
-                     Items="ProjectOptions"
-                     ItemText="o => o.Label" ItemValue="o => o.Value"
-                     Value="@_projectKey" ValueChanged="OnProjectChanged"
-                     Label="项目" Dense Outlined HideDetails="true" Class="lingua-scope-select" />
+            @* 项目下拉当前值单独记录（不从应用 Identity 反推）：PM 里同一应用可能挂在多个项目下。
+               两个切换器都是可输入搜索的（SearchSelect）：PM 里的项目 / 应用动辄几十上百个，逐个翻下拉太慢。 *@
+            <SearchSelect TItem="ScopeOption" Items="_projectOptions"
+                          ItemText="o => o.Label" ItemValue="o => o.Value"
+                          Value="@_projectKey" ValueChanged="OnProjectChanged"
+                          NoDataText="没有匹配的项目" Label="项目" Class="lingua-scope-select" />
             @* 全局共享命名空间不属于任何 PM 项目，没有应用可选 *@
             @if (CurrentProject is { } current)
             {
-                <MSelect TItem="PmApp" TItemValue="string" TValue="string"
-                         Items="AppsOf(current)"
-                         ItemText="a => a.Name" ItemValue="a => a.Identity"
-                         Value="@Scope.ProjectCode" ValueChanged="OnAppChanged"
-                         Label="应用" Dense Outlined HideDetails="true" Class="lingua-scope-select ml-4" />
+                <SearchSelect TItem="PmApp" Items="AppsOf(current)"
+                              ItemText="a => a.Name" ItemValue="a => a.Identity"
+                              Value="@Scope.ProjectCode" ValueChanged="OnAppChanged"
+                              NoDataText="没有匹配的应用" Label="应用" Class="lingua-scope-select ml-4" />
             }
         }
 
@@ -48,22 +47,29 @@
 
         @{
             var ai = AiOptions.Value;
+            var perItem = ai.PromptMode == MASA.Lingua.AI.AiPromptMode.Translation;
         }
-        @* AI 状态：常态只是一个文字入口（不抢注意力），点开才给说明 *@
+        @* AI 状态：常态只是一个文字入口（不抢注意力），点开才给说明。
+           手机宽度（<sm）把文字收成纯图标——顶栏放不下时，项目 / 应用选择器会被挤成只剩一个字，比这行文字重要得多；
+           文字收起后靠 aria-label 保留可访问名称（以可见文字「AI · 模型名」开头，满足「标签包含在名称中」）。 *@
         <MMenu OffsetY CloseOnContentClick="false">
             <ActivatorContent>
-                <MButton Variant="Text" Small @attributes="@context.Attrs">
-                    <MIcon Small Class="mr-1">mdi-information-outline</MIcon>
-                    <span>AI · @ai.ModelId</span>
+                <MButton Text Small aria-label="@($"AI · {ai.ModelId} 翻译说明")" @attributes="@context.Attrs">
+                    <MIcon Small Class="mr-sm-1">mdi-information-outline</MIcon>
+                    <span class="d-none d-sm-inline">AI · @ai.ModelId</span>
                 </MButton>
             </ActivatorContent>
             <ChildContent>
                 <MCard Outlined Width="360">
                     <MCardTitle Class="text-subtitle-1">AI 翻译已启用</MCardTitle>
                     <MCardText Class="text-body-2">
-                        模型 <code>@ai.ModelId</code>，服务 <code>@AiEndpointLabel(ai)</code>。「AI 批量补全」与词条行最右列的「补全缺失 / 重新翻译」都会调用它：
+                        @(perItem ? "专用翻译模型" : "模型") <code>@ai.ModelId</code>，服务 <code>@AiEndpointLabel(ai)</code>。「AI 批量补全」与词条行「操作」列里的「AI 补全 N 项 / AI 重新翻译」都会调用它：
                         按命中的术语注入提示词，违反术语库或占位符规则的译文会自动修复一次，仍不合格的标为「待复核」。
                         调用失败会直接显示原因，不会写入任何译文。
+                        @if (perItem)
+                        {
+                            <div class="mt-2">逐条翻译：每条词条、每个语种各发一次请求，词条很多时耗时更长。</div>
+                        }
                     </MCardText>
                 </MCard>
             </ChildContent>
@@ -73,8 +79,8 @@
             <Authorized>
                 @* 原生表单 POST：退出登录走服务端会话终结，不经 Blazor 交互 *@
                 <form method="post" action="/logout" class="d-flex align-center ml-4">
-                    <span class="text-body-2 mr-2" title="当前登录用户">@(context.User.Identity?.Name ?? "已登录")</span>
-                    <MButton Type="submit" Variant="Text" Small>退出</MButton>
+                    <span class="text-body-2 mr-2 d-none d-sm-inline" title="当前登录用户">@(context.User.Identity?.Name ?? "已登录")</span>
+                    <MButton Type="submit" Text Small>退出</MButton>
                 </form>
             </Authorized>
         </AuthorizeView>
@@ -93,17 +99,17 @@
         <ChildContent>
         <MList Nav Dense>
             <MSubheader>词条与术语</MSubheader>
-            <MListItem Href="/" Active="@NavActive("")">
+            <MListItem Href="/" IsActive="@NavActive("")">
                 <MListItemIcon><MIcon>mdi-table</MIcon></MListItemIcon>
                 <MListItemContent><MListItemTitle>词条矩阵</MListItemTitle></MListItemContent>
             </MListItem>
-            <MListItem Href="glossary" Active="@NavActive("glossary")">
+            <MListItem Href="glossary" IsActive="@NavActive("glossary")">
                 <MListItemIcon><MIcon>mdi-book-open-variant</MIcon></MListItemIcon>
                 <MListItemContent><MListItemTitle>术语库</MListItemTitle></MListItemContent>
             </MListItem>
 
             <MSubheader>分发</MSubheader>
-            <MListItem Href="import-export" Active="@NavActive("import-export")">
+            <MListItem Href="import-export" IsActive="@NavActive("import-export")">
                 <MListItemIcon><MIcon>mdi-cloud-upload-outline</MIcon></MListItemIcon>
                 <MListItemContent><MListItemTitle>导入与发布</MListItemTitle></MListItemContent>
             </MListItem>
@@ -122,7 +128,7 @@
                     <div class="d-flex align-center flex-wrap">
                         <span class="mr-4">应用 <code>@Scope.ProjectCode</code> 在 Lingua 尚无多语言配置。</span>
                         <MSpacer />
-                        <MButton Small Color="Primary" OnClick="CreateLocalConfigAsync" Disabled="@_creating">
+                        <MButton Small Color="primary" OnClick="CreateLocalConfigAsync" Disabled="@_creating">
                             @(_creating ? "创建中…" : "创建多语言配置")
                         </MButton>
                     </div>
@@ -207,13 +213,26 @@
     /// <summary>项目范围已按 PM 清单校验完成：之前不渲染页面内容（<c>@Body</c>），避免页面先按未校验的默认项目加载一遍。</summary>
     private bool _scopeReady;
 
-    /// <summary>项目下拉的选项：PM 项目 + 「全局共享命名空间」（不属于任何 PM 项目的伪项目）。</summary>
-    private List<ScopeOption> ProjectOptions =>
-        [.. _projects.Select(p => new ScopeOption(p.Identity, p.Name)),
-           new(WorkspaceScope.Shared, "全局共享命名空间")];
+    /// <summary>
+    /// 项目下拉的选项：PM 项目 + 「全局共享命名空间」（不属于任何 PM 项目的伪项目）。
+    /// 清单变了才重建（<see cref="ReloadProjectsAsync"/>）：SearchSelect 要稳定的集合实例，每次渲染都新建会让它把过滤结果整个重算。
+    /// </summary>
+    private List<ScopeOption> _projectOptions = [];
 
-    /// <summary>MSelect 的 Items 要 IList：把 PM 应用清单物化成 List。</summary>
-    private static List<PmApp> AppsOf(PmProject project) => [.. project.Apps];
+    private PmProject? _appOptionsOf;
+    private List<PmApp> _appOptions = [];
+
+    /// <summary>应用下拉的选项：该项目的应用清单（SearchSelect 要 IList，且同样要稳定的实例，按项目缓存）。</summary>
+    private List<PmApp> AppsOf(PmProject project)
+    {
+        if (!ReferenceEquals(_appOptionsOf, project))
+        {
+            _appOptionsOf = project;
+            _appOptions = [.. project.Apps];
+        }
+
+        return _appOptions;
+    }
 
     private sealed record ScopeOption(string Value, string Label);
 
@@ -276,6 +295,9 @@
             _pmError = ex.Message;
         }
 
+        _projectOptions =
+            [.. _projects.Select(p => new ScopeOption(p.Identity, p.Name)),
+               new(WorkspaceScope.Shared, "全局共享命名空间")];
         Scope.EnsureValid(_pmFailed ? [] : [.. _projects.SelectMany(p => p.Apps).Select(a => a.Identity)]);
         SyncProjectKey();
         await RefreshLocalStateAsync();
@@ -320,9 +342,9 @@
 
     /// <summary>换项目：自动落到该项目的第一个应用（应用下拉随即换成该项目的应用清单）。
     /// 选中真正变化时，Changed 的订阅方（含本布局的 OnScopeChanged）已经会刷新本地状态，这里不再重复查一次。</summary>
-    private async Task OnProjectChanged(string? value)
+    private async Task OnProjectChanged(string value)
     {
-        _projectKey = value ?? string.Empty;
+        _projectKey = value;
 
         var changed = false;
         if (_projectKey == WorkspaceScope.Shared)
@@ -340,9 +362,9 @@
         }
     }
 
-    private async Task OnAppChanged(string? value)
+    private async Task OnAppChanged(string value)
     {
-        var changed = Scope.Select(value ?? string.Empty);
+        var changed = Scope.Select(value);
         if (!changed)
         {
             await RefreshLocalStateAsync();

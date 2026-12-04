@@ -8,7 +8,7 @@ using Xunit;
 namespace MASA.Lingua.Tests;
 
 /// <summary>
-/// 词条矩阵每行的「AI 翻译」：「补全缺失」只处理缺失 / 草稿 / 待复核，「重新翻译全部」会连已审核的译文一起覆盖。
+/// 词条矩阵每行的「AI 翻译」：「补全缺失」只处理缺失 / 草稿 / 待复核，「AI 重新翻译」会连已审核的译文一起覆盖。
 /// 后者依赖仓储的写入语义：以 AI 状态写入一条已审核的译文，要替换文本并把状态改成「AI 已译」，不能被「已审核」保护住。
 /// </summary>
 public sealed class EntryAiRetranslateTests
@@ -62,7 +62,7 @@ public sealed class EntryAiRetranslateTests
             var before = await LoadEntryAsync(repo, "retranslate-app");
             Assert.All(before.Translations, t => Assert.Equal(TranslationStatus.Approved, t.Status));
 
-            // 「重新翻译全部」只对 en-US 产出新译文时：以 AI 状态写入，覆盖已审核的旧译文
+            // 「AI 重新翻译」只对 en-US 产出新译文时：以 AI 状态写入，覆盖已审核的旧译文
             await repo.UpsertEntryAsync(
                 "retranslate-app", "ns", "k", "确定", null, null,
                 new Dictionary<string, string> { ["en-US"] = "Confirm" },

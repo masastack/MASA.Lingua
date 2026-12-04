@@ -7,13 +7,15 @@ using MASA.Lingua.Core.Validation;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenAI.Chat;
 
 namespace MASA.Lingua.AI.Services;
 
 /// <summary>
 /// 基于 Microsoft.Extensions.AI (IChatClient) 的上下文感知批量翻译服务：
 /// 1. 只把本批源文案命中的 Glossary 术语与 MaxLength 长度约束写进提示词；
-/// 2. 按 <see cref="LinguaAiOptions.BatchSize"/> 分块请求，避免单次请求过大；
+/// 2. 分块请求，避免单次请求过大：<see cref="AiPromptMode.Chat"/> 模式按 <see cref="LinguaAiOptions.BatchSize"/> 条一块、要求回 JSON；
+///    <see cref="AiPromptMode.Translation"/> 模式（专用翻译模型）固定一条词条一块，只发模型官方的翻译模板、回复即译文。
 ///    块之间按 <see cref="LinguaAiOptions.MaxConcurrency"/> 有限并发，任何一块失败即取消其余请求，已完成的块作为部分结果保留；
 /// 3. 译文回来后用 DeterministicTranslationValidator 做占位符、长度、HTML 与术语自检，阻断级问题带着问题清单让模型修复一次；
 /// 4. 请求失败或返回内容无法使用时一律抛出 <see cref="AiTranslationException"/>，不会用任何本地替代内容兜底。
@@ -29,6 +31,8 @@ public sealed class AiTranslationService(
     private static readonly Regex WhitespaceRuns = new(@"\s+");
 
     private readonly LinguaAiOptions _options = options.Value;
+
+    private bool TranslationMode => _options.PromptMode == AiPromptMode.Translation;
 
     /// <summary>在途模型请求数的上限（实例级；服务注册为单例，因此限制的是整个站点）。</summary>
     private readonly SemaphoreSlim _requestGate = new(Math.Max(1, options.Value.MaxConcurrency));
@@ -51,7 +55,8 @@ public sealed class AiTranslationService(
             return results;
         }
 
-        var batchSize = Math.Max(1, _options.BatchSize);
+        // 专用翻译模型按「一条词条 × 一个语种」逐条请求（它们只认单条翻译模板，不会按 id 批量返回），BatchSize 不起作用
+        var batchSize = TranslationMode ? 1 : Math.Max(1, _options.BatchSize);
 
         // 工作单元 = (目标语种, 一块词条)，顺序即「语种声明顺序 × 块顺序」，结果也按这个顺序汇总
         var work = new List<(string Culture, AiTranslationRequestItem[] Chunk)>();
@@ -113,8 +118,11 @@ public sealed class AiTranslationService(
                     RecordFailure(
                         index,
                         null,
-                        $"AI 服务调用失败（{DescribeTarget()}）：模型返回的内容里找不到任何词条的译文。" +
-                        "请确认该模型能按要求输出「id → 译文」的 JSON，或换一个模型。");
+                        TranslationMode
+                            ? $"AI 服务调用失败（{DescribeTarget()}）：模型返回了空内容。" +
+                              "请确认模型已加载并能正常回复，且 Lingua:AI:PromptMode 与模型类型一致（专用翻译模型用 Translation，通用对话模型用 Chat）。"
+                            : $"AI 服务调用失败（{DescribeTarget()}）：模型返回的内容里找不到任何词条的译文。" +
+                              "请确认该模型能按要求输出「id → 译文」的 JSON，或换一个模型。");
                     return;
                 }
 
@@ -158,8 +166,10 @@ public sealed class AiTranslationService(
 
         if (missing > 0)
         {
+            // 专用翻译模型逐条请求，整条没回内容就是上面的整块失败，不会走到这里；BatchSize 的建议只对 Chat 模式成立
             throw new AiTranslationException(
-                $"模型漏返了 {missing} 条译文，已拿到的 {results.Count} 条会保留。可以再试一次；如果经常发生，请调小 Lingua:AI:BatchSize。",
+                $"模型漏返了 {missing} 条译文，已拿到的 {results.Count} 条会保留。可以再试一次" +
+                (TranslationMode ? "。" : "；如果经常发生，请调小 Lingua:AI:BatchSize。"),
                 null,
                 results);
         }
@@ -178,13 +188,9 @@ public sealed class AiTranslationService(
         // 只把本块源文案实际命中的术语注入 Prompt，避免术语库变大后浪费 token、稀释约束
         var relevantTerms = SelectRelevantTerms(chunk, glossaryTerms);
 
-        var llmOutputs = await TranslateWithChatClientAsync(
-            projectCode,
-            sourceCulture,
-            targetCulture,
-            chunk,
-            relevantTerms,
-            ct);
+        var llmOutputs = TranslationMode
+            ? await TranslateWithTranslationModelAsync(targetCulture, chunk, relevantTerms, ct)
+            : await TranslateWithChatClientAsync(projectCode, sourceCulture, targetCulture, chunk, relevantTerms, ct);
 
         var drafts = new List<TranslationDraft>(chunk.Length);
         foreach (var item in chunk)
@@ -245,8 +251,9 @@ public sealed class AiTranslationService(
     {
         try
         {
-            var repaired = await RepairWithChatClientAsync(
-                projectCode, sourceCulture, targetCulture, failed, relevantTerms, ct);
+            var repaired = TranslationMode
+                ? await RepairWithTranslationModelAsync(targetCulture, failed, relevantTerms, ct)
+                : await RepairWithChatClientAsync(projectCode, sourceCulture, targetCulture, failed, relevantTerms, ct);
 
             foreach (var draft in failed)
             {
@@ -331,7 +338,7 @@ public sealed class AiTranslationService(
             maxLength = i.MaxLength
         })));
 
-        var response = await chatClient!.GetResponseAsync(sb.ToString(), cancellationToken: ct);
+        var response = await chatClient.GetResponseAsync(sb.ToString(), NewChatOptions(), ct);
         return ParseIdMap(response.Text);
     }
 
@@ -367,9 +374,137 @@ public sealed class AiTranslationService(
             suggestedFixes = d.Issues.Where(i => i.IsBlocking && i.SuggestedFix is not null).Select(i => i.SuggestedFix)
         })));
 
-        var response = await chatClient!.GetResponseAsync(sb.ToString(), cancellationToken: ct);
+        var response = await chatClient.GetResponseAsync(sb.ToString(), NewChatOptions(), ct);
         return ParseIdMap(response.Text);
     }
+
+    /// <summary>
+    /// 专用翻译模型：一条词条一次请求，只发官方翻译模板（见 <see cref="TranslationModelPrompts"/>），回复即译文。
+    /// 回复为空的词条不凑数，与 Chat 模式「模型漏返」一样交给调用方统计并提示。
+    /// </summary>
+    private async Task<Dictionary<Guid, string>> TranslateWithTranslationModelAsync(
+        string targetCulture,
+        IReadOnlyList<AiTranslationRequestItem> items,
+        IReadOnlyList<GlossaryTerm> relevantTerms,
+        CancellationToken ct)
+    {
+        var translated = new Dictionary<Guid, string>(items.Count);
+        foreach (var item in items)
+        {
+            var prompt = TranslationModelPrompts.Build(targetCulture, item, relevantTerms);
+            var response = await chatClient.GetResponseAsync(prompt, NewChatOptions(), ct);
+            var text = CleanTranslation(response.Text, item.SourceText);
+            if (text.Length > 0)
+            {
+                translated[item.EntryId] = text;
+            }
+        }
+
+        return translated;
+    }
+
+    /// <summary>
+    /// 专用翻译模型的修复：同一套约束 + 上一版译文，让模型重写。
+    /// 不单独附问题清单：提示词里的约束清单就是校验规则本身，模型不需要听一遍中文的诊断信息。
+    /// </summary>
+    private async Task<Dictionary<Guid, string>> RepairWithTranslationModelAsync(
+        string targetCulture,
+        IReadOnlyList<TranslationDraft> failed,
+        IReadOnlyList<GlossaryTerm> relevantTerms,
+        CancellationToken ct)
+    {
+        var repaired = new Dictionary<Guid, string>(failed.Count);
+        foreach (var draft in failed)
+        {
+            var prompt = TranslationModelPrompts.Build(targetCulture, draft.Item, relevantTerms, previousTranslation: draft.Text);
+            var response = await chatClient.GetResponseAsync(prompt, NewChatOptions(), ct);
+            var text = CleanTranslation(response.Text, draft.Item.SourceText);
+            if (text.Length > 0)
+            {
+                repaired[draft.Item.EntryId] = text;
+            }
+        }
+
+        return repaired;
+    }
+
+    /// <summary>
+    /// 把翻译模型的回复整理成译文：剥掉 &lt;think&gt; 块与首尾空白；整段被 ``` 围栏包起来时去掉围栏
+    /// （源文案本身带围栏时保持原样，它的译文理应也带）。返回空串表示没有可用的译文。
+    /// </summary>
+    private static string CleanTranslation(string? reply, string source)
+    {
+        var text = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty).Trim();
+
+        // 思考块被输出上限截断（只有开头、没有结尾）时，剩下的全是思考过程，不能当成译文写进去
+        if (text.Contains("<think>", StringComparison.OrdinalIgnoreCase) &&
+            !source.Contains("<think>", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+
+        if (text.Length >= 6 &&
+            text.StartsWith("```", StringComparison.Ordinal) &&
+            text.EndsWith("```", StringComparison.Ordinal) &&
+            !source.Contains("```", StringComparison.Ordinal))
+        {
+            // 第一行是围栏（可能带语言标记），最后三个字符是收尾围栏
+            var firstLineEnd = text.IndexOf('\n');
+            if (firstLineEnd > 0)
+            {
+                text = text[(firstLineEnd + 1)..^3].Trim();
+            }
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// 每次请求新建 <see cref="ChatOptions"/>。配置项没填时：Translation 模式取 Hy-MT3 官方推荐的采样参数，
+    /// Chat 模式什么都不发送（沿用服务端默认）；全都没有就不传选项。
+    /// </summary>
+    private ChatOptions? NewChatOptions()
+    {
+        float? temperature = _options.Temperature;
+        float? topP = _options.TopP;
+        int? maxOutputTokens = _options.MaxOutputTokens;
+        if (TranslationMode)
+        {
+            temperature ??= LinguaAiOptions.TranslationDefaultTemperature;
+            topP ??= LinguaAiOptions.TranslationDefaultTopP;
+            maxOutputTokens ??= LinguaAiOptions.TranslationDefaultMaxOutputTokens;
+        }
+
+        if (temperature is null && topP is null && maxOutputTokens is null && _options.TopK is null)
+        {
+            return null;
+        }
+
+        var chatOptions = new ChatOptions
+        {
+            Temperature = temperature,
+            TopP = topP,
+            MaxOutputTokens = maxOutputTokens
+        };
+
+        if (_options.TopK is { } topK)
+        {
+            // Microsoft.Extensions.AI 的 ChatOptions.TopK 不会写进 OpenAI 兼容请求体（适配器没有映射它），
+            // 所以通过 RawRepresentationFactory 交一份 SDK 原生选项，用 Patch 给请求体补上 top_k 字段
+            chatOptions.RawRepresentationFactory = _ => CreateRawOptionsWithTopK(topK);
+        }
+
+        return chatOptions;
+    }
+
+#pragma warning disable SCME0001 // JsonPatch 是 System.ClientModel 的实验性 API：这里只用它给请求体补一个字段
+    private static ChatCompletionOptions CreateRawOptionsWithTopK(int topK)
+    {
+        var raw = new ChatCompletionOptions();
+        raw.Patch.Set("$.top_k"u8, topK);
+        return raw;
+    }
+#pragma warning restore SCME0001
 
     private static void AppendGlossaryRules(
         StringBuilder sb,
@@ -448,7 +583,10 @@ public sealed class AiTranslationService(
         var reason = ex switch
         {
             ModelReplyException => ex.Message,
-            OperationCanceledException => "请求超时，模型响应太慢。可以调小 Lingua:AI:BatchSize 后重试。",
+            // Translation 模式逐条请求，BatchSize 不起作用：这时慢通常是模型端在排队（本地模型常把并发请求串行处理，排队时间也算进超时）或首次加载
+            OperationCanceledException => TranslationMode
+                ? "请求超时，模型响应太慢。可以调大 Lingua:AI:RequestTimeoutSeconds，或把 Lingua:AI:MaxConcurrency 调到 1 后重试。"
+                : "请求超时，模型响应太慢。可以调小 Lingua:AI:BatchSize 后重试。",
             AggregateException { InnerExceptions.Count: > 0 } retried => DescribeRetries(retried),
             _ => Preview(ex.Message, 300)
         };

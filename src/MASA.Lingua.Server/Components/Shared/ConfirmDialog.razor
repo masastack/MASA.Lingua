@@ -10,8 +10,8 @@
             <MCardText Class="text-body-2">@Message</MCardText>
             <MCardActions>
                 <MSpacer />
-                <MButton Variant="Text" OnClick="CancelAsync">@CancelText</MButton>
-                <MButton Color="@(Danger ? "Error" : "Primary")" Class="ml-2" OnClick="ConfirmAsync">@ConfirmText</MButton>
+                <MButton Text OnClick="CancelAsync">@CancelText</MButton>
+                <MButton Color="@(Danger ? "error" : "primary")" Class="ml-2" OnClick="ConfirmAsync">@ConfirmText</MButton>
             </MCardActions>
         </MCard>
     </ChildContent>

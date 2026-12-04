@@ -19,6 +19,9 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - `LinguaKeys`（`MASA.Lingua.Core`）：命名空间编码与词条 Key 的唯一比较规则（`OrdinalIgnoreCase`；比较器、供数据库查询用的 `Fold`）。`import-json` 会把上传文件内仅大小写不同的重复词条用 `caseDuplicateCount` / `caseDuplicates`（`JsonImportResult.CaseDuplicates` / `CaseDuplicateCount`）报告，`lingua-sync push` 会打印出来。
 - 快照内容格式升到 v2，同时保存每个语种的嵌套**与**扁平产物（`SnapshotContentCodec.Pack` / `UnpackBundles`、`BundleCompiler.FromPublishedBytes(project, culture, nested, flat)`）；发布目录在 `{culture}.json` 旁多一个 `{culture}.flat.json`。旧版本写下的快照与目录仍可读取，见「修复」。
 - **创建 / 导入时直接指定默认语种。** `POST /api/v1/projects/{project}?defaultCulture=` 用该语种作为源文案语种创建新项目（它排在项目语种列表首位），`import-json?defaultCulture=` 则给还没有任何词条的已有项目设定它。两者在值已经一致时都是空操作；项目已有词条或默认语种不同返回 `409`（带当前 `defaultCulture`，不写入任何数据）；语种代码不合法返回 `400`。管理后台遵循同一规则：创建横幅与导入页都有默认语种选择（项目有了词条后只读）；导入页还支持**一次选多个文件**（语种按文件名识别、可手动改），并先导入默认语种的文件。`lingua-sync push --default-culture`（或 `lingua.config.json` 的 `defaultCulture`）随第一个文件提交，并把默认语种的文件排在最前。新增 `DefaultCultureConflictException`（`LinguaValidationException` 的子类）、`ProjectOverview.HasEntries`，以及 `JsonImportResult.DefaultCulture` / `DefaultCultureChanged` / `SourceFilled` / `SourceUnknownEntries`（`import-json` 响应同样返回，`push` 会打印）。
+- **AI 翻译支持专用翻译模型（Hy-MT3）。** 新增 `Lingua:AI:PromptMode`：`Chat`（默认，即此前的行为）或 `Translation`。`Translation` 模式一条词条 × 一个语种发一次请求，只使用模型官方的提示模板——Default、必须译为的术语走 Terminology、上下文 / 占位符 / HTML 标签 / 最大长度与其余术语规则走 Personalization——目标语言写全称（新增 `AiLanguageNames.For`：`zh-TW` / `zh-HK` / `Hant` 为 "Traditional Chinese"，模型卡列出的 102 种语言都用模型卡的叫法）。回复即译文（会剥掉 `<think>` 块与代码围栏，被截断的思考块不会被当成译文）；违反阻断级规则的译文会重新生成一次。此模式下 `BatchSize` 不起作用，超时提示改为指向 `RequestTimeoutSeconds` / `MaxConcurrency`。新增采样选项 `Temperature`、`TopP`、`TopK`、`MaxOutputTokens`，只在配置时才发送；`Translation` 模式默认取 Hy-MT3 推荐的 `0.7` / `0.6` / `2048`。`TopK` 没有默认值，因为它不是 OpenAI 字段——`Microsoft.Extensions.AI` 不映射 `ChatOptions.TopK`，这里通过 OpenAI SDK 的原生选项把它补进请求体。`DeterministicTranslationValidator.ExtractHtmlTags` 改为公开。详见[部署指南](docs/deployment.zh-CN.md#ai-翻译可选)。
+- **多行译文在侧栏抽屉里编辑。** 含换行的译文在矩阵格子里是只读的（单行输入框会把换行压扁）；点击这个格子或在其中按 Enter，会打开侧栏抽屉，集中编辑各语种译文（支持多行）与词条上下文；只保存改过的部分——一个事务、状态为已审核；这一行其它格子里未保存的草稿会带进抽屉。单行译文仍直接在格子里改，没有单独的行尾「编辑」按钮。
+- `MasaParameterGuardTests`：`.razor` 里给 Masa.Blazor 组件传了它没有的参数时测试失败（Blazor 会把它静默渲染成 HTML 属性，不报任何错）。
 
 ### 变更
 
@@ -39,6 +42,16 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - `MASA.Lingua.SDK.Maui` 与 `MASA.Lingua.SDK.MasaBlazor` 的 `net8.0` 目标改为依赖 `Microsoft.Extensions.*` 8.0.x（`Http` 8.0.1、`Localization.Abstractions` 8.0.34、`Hosting.Abstractions` 8.0.1），不再是 10.0.14，.NET 8 应用不会被迫升级整套 `Microsoft.Extensions.*`；`net10.0` 目标不变。Dependabot 已配置忽略这三个包的主版本升级。
 - **升级须知（自定义存储 / 测试替身）：** `IProjectCatalog.CreateProjectAsync`、`IProjectCatalog.CreateProjectIfAbsentAsync` 与 `IEntryCatalog.ImportJsonBundleAsync` 在取消令牌之前新增可选参数 `defaultCulture`，**自定义实现需要补上这个参数**。调用方源码兼容，除非曾把令牌按位置参数传在原来的位置（请改成 `ct: ct`）。`LinguaValidationException` 不再是 `sealed`，`ProjectOverview` 新增 `HasEntries` 属性。
 - 管理后台修改项目默认语种时，确认提示现在会说明：已有词条的源文案**不会**随之迁移。
+- 管理后台词条矩阵：最右列的列名由「AI 翻译」改为「操作」（它同时承载补全、重新翻译与删除）；行内动作改为紧凑按钮——「AI 补全」是图标加待补数量、只在有缺失时出现，「AI 重新翻译」与「删除」是常驻的图标按钮、不再收在「⋯」菜单里。重新翻译的悬停说明会点名将被覆盖的已审核译文；覆盖已审核译文、删除之前的确认不变。
+- **升级提示：** 仓库内 `appsettings.json` 的 AI 配置已改为 `hy-mt3-7b-mlx` + `Translation` 模式。请先在所配置的端点上部署该模型，或用 `Lingua__AI__Endpoint` / `Lingua__AI__ModelId` / `Lingua__AI__PromptMode` 覆盖（通用对话模型用 `Chat`）。模型必须出现在该端点自己的 `/v1/models` 里，在另一个端口上的不算——在此之前 AI 操作会以可见的 404 失败。
+- 管理后台按钮改为三个层级，只靠 Masa 参数表达（皮肤包通过 `--m-theme-*` 即可换色）：实心主色给每个区域唯一的主操作（发布、保存、新增术语），描边给常用操作（运行检查、AI 补全、新增词条、刷新、下载），文字按钮给低调操作（取消、撤销、编辑、删除）。此前约 20 个按钮写的是 `Variant="Text"`——Masa.Blazor 1.x 没有这个参数，它们全都渲染成默认的灰色实心按钮。
+- 语种完成度面板默认折叠成一行摘要（标题、规模、颜色图例、最近发布），按需展开，把首屏留给词条矩阵。`.lingua-metrics*` 样式已删除，`app-structure.css` 变短了。
+- 译文格静止时是虚线边框（与词条列下方「上下文与约束」同一套交互：悬停转实线、聚焦实线 + 主色），工具栏也写明了怎么改（点击 · Enter 保存 · Esc 撤销）。含换行的译文显示为只读（换行以 ⏎ 表示），点击或按 Enter 在抽屉里编辑——单行输入框会把换行压扁。
+- 词条列的「上下文与约束 + 长度上限」副行默认收起，鼠标悬停整行或键盘聚焦到该输入框才展开（触摸屏上常驻展开；收起用 `max-height` 而不是 `display:none`，键盘仍能 Tab 进去、聚焦即展开）。
+- 词条矩阵的操作列收窄：「AI 补全」为图标加待补数量，「AI 重新翻译」「删除」为两个 28px 图标按钮，取代原先近 200px 的三个中文文字按钮——那一列曾经把最宽的译文列挤窄一截。图标含义由 `aria-label`（带词条名）与悬停说明给出。
+- AI 状态弹层写明当前模式，`Translation` 模式下说明词条是逐条翻译的。
+- 窄屏与对齐的细节：展开的语种完成度里，语种名一列定宽，各语种的堆叠条起点对齐；窄于 `sm` 断点时每条堆叠条整条换行，而不是被挤成一小截。顶栏在手机宽度下把 AI 入口收成纯图标（无障碍名称仍以可见的「AI · 模型名」开头）并隐藏用户名，项目 / 应用选择器因此保有可用的宽度。
+- 顶栏的项目、应用切换器支持输入搜索：点开后直接键入就能收窄列表，不必在几十项里翻（不区分大小写，只匹配看得见的名称）；↑↓ 高亮后 Enter 或 Tab 选中，点选照常可用。底层是 `MAutocomplete`，外面包了一层小组件 `SearchSelect`：Masa 的单选会把「删光输入框文字」当成「删掉当前选中项」，以前会因此把项目清成空、应用切换器消失、页面却还停在旧应用上。现在清空输入框会被忽略，没选新项就离开则把当前选中项的文字写回去。
 
 ### 修复
 
@@ -56,6 +69,8 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - `If-None-Match` 处理改为只去掉恰好一个 `W/` 前缀，不再用 `TrimStart` 吃掉标签开头任意个 `W` 或 `/`。
 - 并发的冷路径请求不会再在项目被删除期间把包缓存重新填回去（清理纪元会让清理开始之前启动的恢复作废）。原子写失败（发布器与 MAUI 缓存）不再残留 `.tmp` 文件。
 - 管理后台：为校验不通过的项目编码（或其它任何失败）创建本地配置时，改为 toast 提示（意外异常另记日志），不再以未处理异常的形式冒出来。
+- 管理后台导航：侧栏里当前所在页面一直没有高亮——`MListItem` 传的是 `Active=`，Masa.Blazor 1.x 没有这个参数（应为 `IsActive`）。图标按钮改为真正的 `aria-label`（此前的 `AriaLabel=` 渲染成毫无意义的 `arialabel` 属性），文本框上一个从未生效的 `Immediate=` 也一并删除。
+- **管理后台里的语义颜色一直没有生效。** Masa.Blazor 会把组件的 `Color` 原样放进 class 名，而 `MApp` 注入的主题样式表只定义了小写的类（`.primary`、`.error`、`.warning`、`.success`、`.info`、`.primary--text` ……）。应用里所有 `Color="Primary"` / `"Error"` / `"Warning"` / `"Success"` / `"Info"` 都是首字母大写，对不上任何选择器：主按钮仍是灰色，单元格与检查报告里的严重级别 chip 没有颜色，语种完成度的图例与堆叠条也没有颜色。现已全部改成小写，颜色随皮肤通过 `--m-theme-*` 变化。新增守卫测试 `Theme_Color_Names_Passed_To_Masa_Components_Should_Be_Lowercase`：出现首字母大写的主题色名即失败。
 
 ### 安全
 
@@ -68,6 +83,8 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - 接入指南 README、MAUI 指南与中英文架构文档补充 Key / 命名空间重复规则：什么算冲突（`Confirm` Key + `Confirm.*` 命名空间；命名空间 `Confirm` 下的 Key `Confirm` 不算），如何检测与拦截，为什么 .NET SDK 读的是扁平产物，命名空间与 Key 忽略大小写的规则，以及快照 v2 / `{culture}.flat.json` 的目录布局。
 - 接入指南、CLI 指南、架构文档与快速开始：补充共享写密钥（强度建议、`lingua-sync push --key` / `LINGUA_WRITE_KEY`、401 / 403 排错）、SSO 管理后台导出路由、项目编码规则，以及 ASP.NET Core 同步的对账行为。更正 MAUI 测试条数（README 与 `maui.md` 此前不一致，现统一为 27）。
 - MAUI 接入指南：补充线程契约（变更通知在调用同步方法的上下文里触发，SDK 刻意不使用 `ConfigureAwait(false)`，有回归测试守着）、`LastSyncError`、注册期校验与超时、启动路径不要 `await InitializeAsync`、应用需自行持久化用户选择的语种，以及一条未经验证的 iOS `CFBundleLocalizations` 提示；「没有验证」清单同步扩充。
+- 部署指南（中英文）：新增「AI 翻译（可选）」一节——`Lingua:AI` 全部配置项、Hy-MT3 配置示例、吞吐（`词条数 × 语种数` 次请求）与采样参数说明（`repetition_penalty` 要在服务端设置）；架构文档的项目表补充两种提示词模式。
+- UI 工具类指南：补充按钮层级、「Masa 不存在的参数会被静默渲染成 HTML 属性」这个坑、传给 `Color` 的主题色名必须小写的规则（以及 `*--text` / `.primary` 这些类从哪来），和对应的守卫测试。
 
 ## [0.0.1-preview.2]
 

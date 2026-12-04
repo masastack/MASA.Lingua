@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
 using MASA.Lingua.Core.Domain;
 using MASA.Lingua.Core.Publishing;
@@ -7,15 +6,11 @@ using MASA.Lingua.Core.Validation;
 using MASA.Lingua.Server.Components.Shared;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
-using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.JSInterop;
-using Masa.Blazor;
 using Xunit;
 
-// 这组测试要直接驱动 Renderer / RenderBatch 才能统计「这一行真正重渲染了几次」；不引入 bUnit 就绕不开这些框架内部类型。
+// 拿被测组件实例要用 RenderTreeBuilder.AddComponentReferenceCapture（命名空间 RenderTree 下的框架内部 API），不引入 bUnit 就绕不开。
 // 抑制范围限定在本文件，BL0006 提示的是「框架未来可能改这些类型」，风险仅在测试内。
 #pragma warning disable BL0006
 
@@ -24,68 +19,12 @@ namespace MASA.Lingua.Tests;
 /// <summary>
 /// 词条矩阵的一行（<see cref="EntryRow"/>）：渲染内容正确，且只有「这一行用到的输入」变了才重渲染。
 /// 页面（Home）每次重渲染都会让这一页上百行重新走一遍参数传递，ShouldRender 是它不至于全量 diff 的关键。
-/// 没有 bUnit：渲染内容用官方 <see cref="HtmlRenderer"/> 取 HTML，重渲染次数用自建的最小 Renderer + 计数子类统计。
+/// 没有 bUnit：渲染内容用官方 <see cref="HtmlRenderer"/> 取 HTML，重渲染次数用自建的最小 <see cref="TestRenderer"/> + 计数子类统计。
 /// </summary>
 public sealed class EntryRowRenderTests
 {
-    private static readonly IServiceProvider Services = CreateServices();
-
-    private static IServiceProvider CreateServices()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        // EntryRow 迁移 Masa.Blazor 后的 MChip / MButton / MProgressCircular / MIcon 需要 MasaBlazor 服务
-        services.AddMasaBlazor();
-        // MButton / MChip 注入 NavigationManager（Href 处理用）
-        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
-        // MButton ripple 等 OnAfterRender 阶段的 JS 调用：测试渲染走短路桩
-        services.AddSingleton<IJSRuntime>(new StubJs());
-        return services.BuildServiceProvider();
-    }
-
-    private sealed class StubNavigationManager : Microsoft.AspNetCore.Components.NavigationManager
-    {
-        public StubNavigationManager() => Initialize("https://test.localhost/", "https://test.localhost/");
-
-        protected override void NavigateToCore(string uri, bool forceLoad) { }
-    }
-
-    /// <summary>
-    /// JS 桩：MButton 的 ripple、MMenu 的 activatable 模块都会在 AfterRender 阶段调 JS。
-    /// 返回非 null 的 <see cref="IJSObjectReference"/> 是必须的 —— 激活类组件会继续对它调
-    /// <c>invokeMethodAsync</c>，给 null 会 NRE（不是「JS 未实现」而是「引用为空」）。
-    /// </summary>
-    private sealed class StubJs : IJSRuntime
-    {
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
-        {
-            if (typeof(TValue) == typeof(IJSObjectReference) || typeof(TValue) == typeof(IJSInProcessObjectReference))
-            {
-                return ValueTask.FromResult((TValue)(object)new StubJsObject());
-            }
-
-            return ValueTask.FromResult(default(TValue)!);
-        }
-
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) =>
-            InvokeAsync<TValue>(identifier, args);
-    }
-
-    /// <summary>JS 模块引用桩：所有 invoke 调用都是空实现。</summary>
-    private sealed class StubJsObject : IJSObjectReference, IJSInProcessObjectReference
-    {
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
-            ValueTask.FromResult(default(TValue)!);
-
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) =>
-            ValueTask.FromResult(default(TValue)!);
-
-        public TValue Invoke<TValue>(string identifier, params object?[]? args) => default!;
-
-        void IDisposable.Dispose() { }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
+    // MasaBlazor 服务 + NavigationManager + JS 短路桩：与其他组件渲染测试共用（见 BlazorTestSupport）
+    private static readonly IServiceProvider Services = BlazorTestSupport.CreateServices();
 
     private static readonly string[] AllCultures = ["zh-CN", "en-US", "ja-JP"];
     private static readonly string[] Targets = ["en-US", "ja-JP"];
@@ -107,8 +46,7 @@ public sealed class EntryRowRenderTests
             Key = key,
             SourceText = source,
             Namespace = namespaceCode is null ? null : new TranslationNamespace { Code = namespaceCode }
-        };
-        entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = "zh-CN", Text = source, Status = TranslationStatus.Approved });
+        };        entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = "zh-CN", Text = source, Status = TranslationStatus.Approved });
         foreach (var (culture, text, status) in translations)
         {
             entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = culture, Text = text, Status = status });
@@ -166,33 +104,33 @@ public sealed class EntryRowRenderTests
         });
     }
 
-    /// <summary>按钮标签 → 该按钮开始标签里是否带 disabled。</summary>
-    private static bool IsDisabled(string html, string buttonText)
+    /// <summary>
+    /// 按钮的 aria-label 前缀 → 这个按钮的开始标签（操作列已改成图标按钮，没有正文文字可按，只能按无障碍名称定位）。
+    /// 找不到就抛，避免「图标换了名字」时测试悄悄退化成什么都不检查。
+    /// </summary>
+    private static string ButtonTagByLabel(string html, string ariaLabelPrefix)
     {
-        foreach (Match m in Regex.Matches(html, @"<button(?<attrs>[^>]*)>(?<body>.*?)</button>", RegexOptions.Singleline))
+        var escaped = Regex.Escape(ariaLabelPrefix);
+        var m = Regex.Match(html, $@"<button\b[^>]*aria-label=""{escaped}[^""]*""[^>]*>", RegexOptions.Singleline);
+        if (!m.Success)
         {
-            if (m.Groups["body"].Value.Contains(buttonText, StringComparison.Ordinal))
-            {
-                return Regex.IsMatch(m.Groups["attrs"].Value, @"\bdisabled\b");
-            }
+            throw new Xunit.Sdk.XunitException($"button with aria-label starting '{ariaLabelPrefix}' not found in: {html}");
         }
 
-        throw new Xunit.Sdk.XunitException($"button with text '{buttonText}' not found in: {html}");
+        return m.Value;
     }
 
-    /// <summary>按钮标签 → 该按钮开始标签里是否带指定的颜色修饰类（MButton Color="Error" 会加 Error 类）。</summary>
-    private static bool ButtonHasColor(string html, string buttonText, string colorToken)
-    {
-        foreach (Match m in Regex.Matches(html, @"<button(?<attrs>[^>]*)>(?<body>.*?)</button>", RegexOptions.Singleline))
-        {
-            if (m.Groups["body"].Value.Contains(buttonText, StringComparison.Ordinal))
-            {
-                return Regex.IsMatch(m.Groups["attrs"].Value, $@"\b{colorToken}\b");
-            }
-        }
+    /// <summary>按 aria-label 前缀找按钮：找不到返回 false（用于断言「这里不该有这个动作」）。</summary>
+    private static bool HasButtonLabelled(string html, string ariaLabelPrefix) =>
+        Regex.IsMatch(html, $@"<button\b[^>]*aria-label=""{Regex.Escape(ariaLabelPrefix)}[^""]*""", RegexOptions.Singleline);
 
-        throw new Xunit.Sdk.XunitException($"button with text '{buttonText}' not found in: {html}");
-    }
+    private static bool IsDisabledByLabel(string html, string ariaLabelPrefix) =>
+        Regex.IsMatch(ButtonTagByLabel(html, ariaLabelPrefix), @"\bdisabled\b");
+
+    /// <summary>按钮标签 → 页面里有没有这样一个按钮（只看 &lt;button&gt; 的正文，不会被 title / 进度提示里的同名文字误导）。</summary>
+    private static bool HasButton(string html, string buttonText) =>
+        Regex.Matches(html, @"<button(?<attrs>[^>]*)>(?<body>.*?)</button>", RegexOptions.Singleline)
+            .Any(m => m.Groups["body"].Value.Contains(buttonText, StringComparison.Ordinal));
 
     [Fact]
     public async Task Renders_A_Cell_Per_Culture_With_Status_And_Missing_Placeholder()
@@ -210,6 +148,72 @@ public sealed class EntryRowRenderTests
         Assert.Contains(@"placeholder=""未翻译""", html);
         Assert.Contains(@"value=""Submit""", html);
         Assert.Contains(@"aria-label=""order.submit · en-US""", html);
+    }
+
+    /// <summary>按 aria-label 取出对应 &lt;input&gt; 的开始标签（逐个断言单元格输入框的属性）。</summary>
+    private static string InputTag(string html, string ariaLabel)
+    {
+        foreach (Match m in Regex.Matches(html, @"<input\b[^>]*>"))
+        {
+            if (m.Value.Contains($@"aria-label=""{ariaLabel}""", StringComparison.Ordinal))
+            {
+                return m.Value;
+            }
+        }
+
+        throw new Xunit.Sdk.XunitException($"input with aria-label '{ariaLabel}' not found in: {html}");
+    }
+
+    [Fact]
+    public async Task Multiline_Translation_Is_ReadOnly_And_Shows_Line_Breaks_As_Return_Marker()
+    {
+        // 单行 <input> 装不下换行：HTML 会把换行剥掉，行内改一次再保存就静默丢了换行。
+        // 所以含换行的格子只读展示（换行画成 ⏎），点击或按 Enter 去侧栏改；其余格子照常可编辑。
+        var entry = NewEntry(translations:
+        [
+            ("en-US", "Line one\nLine two", TranslationStatus.Approved),
+            ("ja-JP", "一行目\r\n二行目", TranslationStatus.Approved)
+        ]);
+
+        var html = await RenderHtmlAsync(RowState.For(entry));
+
+        var en = InputTag(html, "order.submit · en-US");
+        Assert.Matches(@"\sreadonly[\s/>=]", en);
+        Assert.Contains(@"value=""Line one ⏎ Line two""", en);
+        Assert.Contains("点击或按 Enter", en); // 悬停说明指路：为什么只读、怎么改
+
+        // \r\n 只算一个换行，不会画出两个 ⏎
+        var ja = InputTag(html, "order.submit · ja-JP");
+        Assert.Contains(@"value=""一行目 ⏎ 二行目""", ja);
+        Assert.Matches(@"\sreadonly[\s/>=]", ja);
+
+        // 单行格子（源语言列）可编辑：没有 readonly，也没有多余的 title
+        var zh = InputTag(html, "order.submit · zh-CN");
+        Assert.DoesNotMatch(@"\sreadonly[\s/>=]", zh);
+        Assert.DoesNotContain("title=", zh);
+    }
+
+    [Fact]
+    public async Task Context_Input_Shares_The_Translation_Cell_Style_And_Is_Collapsed_Until_Hover()
+    {
+        // 词条列的「上下文与约束」用与译文格同一套类（cell-input）——虚线 / 悬停实线 / 聚焦主色的交互
+        // 由同一条 CSS 规则给出，两处不会各自漂移；尺寸差异只靠 ctx-input 覆写高度与字号。
+        var entry = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
+        entry.Context = "收银台底部主按钮";
+        entry.MaxLength = 12;
+
+        var html = await RenderHtmlAsync(RowState.For(entry));
+
+        var ctx = InputTag(html, "order.submit · 上下文与约束");
+        Assert.Contains("cell-input", ctx);
+        Assert.Contains("ctx-input", ctx);
+        Assert.Contains(@"value=""收银台底部主按钮""", ctx);
+
+        // 详情副行包在可折叠容器里：默认收起、悬停整行或聚焦时展开（规则见 app-structure.css 的 .lingua-detail）
+        Assert.Matches(@"<div class=""lingua-detail"">\s*<div class=""ctx-inline"">", html);
+
+        // 长度上限仍在（收起不等于丢信息）
+        Assert.Contains("长度 ≤ 12", html);
     }
 
     [Fact]
@@ -267,9 +271,12 @@ public sealed class EntryRowRenderTests
         Assert.Contains(@"title=""EMPTY_TRANSLATION""", html);
         Assert.Contains("译文遗漏了占位符: {count}", html);
         Assert.Contains("尚未提供译文", html);
-        // 备注不再是被 !important 覆盖的裸 span，而是带 Color 的 chip（Masa 把 Color 名首字母大写放进类名）
-        Assert.Matches(@"class=""[^""]*m-chip[^""]*\bError\b", html);
-        Assert.Matches(@"class=""[^""]*m-chip[^""]*\bWarning\b", html);
+        // 备注不再是被 !important 覆盖的裸 span，而是带 Color 的 chip。
+        // Masa 把 Color 的值原样放进类名，而 MApp 注入的主题样式表只有小写的 .error / .warning：
+        // 写成 Color="Error"（首字母大写）类名对不上，chip 就退回灰色，级别着色整个失效。
+        Assert.Matches(@"class=""[^""]*m-chip[^""]*\berror\b", html);
+        Assert.Matches(@"class=""[^""]*m-chip[^""]*\bwarning\b", html);
+        Assert.DoesNotMatch(@"class=""[^""]*m-chip[^""]*\b(Error|Warning)\b", html);
     }
 
     [Fact]
@@ -291,43 +298,126 @@ public sealed class EntryRowRenderTests
     }
 
     [Fact]
-    public async Task Ai_Column_Shows_One_Primary_Action_And_Hides_When_Nothing_To_Do()
+    public async Task Actions_Column_Shows_Fill_On_Demand_And_Always_Shows_Retranslate_And_Delete()
     {
-        // en-US 已审核、ja-JP 缺失：只有「补全 1 项」这一个可见动作；
-        // 「重新翻译全部」与「删除词条」都是低频/破坏性动作，收进 kebab 菜单。
+        // en-US 已审核、ja-JP 缺失：「AI 补全」只在有事可做时出现，数量走 MBadge；
+        // 「AI 重新翻译」「删除」是常驻的图标按钮——不再收进「⋯」菜单（多点一次，还看不见这一格能做什么）。
         var entry = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
         var idle = await RenderHtmlAsync(RowState.For(entry));
-        Assert.Contains("补全 1 项", idle);
-        Assert.DoesNotContain("补全缺失", idle);
-        // 菜单项文案在静态 HTML 里仍然是可断言的（MMenu 的内容不被 portal 掉到不可渲染）
-        Assert.False(IsDisabled(idle, "补全 1 项"));
+        Assert.True(HasButtonLabelled(idle, "AI 补全 1 项"));
+        Assert.False(IsDisabledByLabel(idle, "AI 补全 1 项"));
+        Assert.False(IsDisabledByLabel(idle, "AI 重新翻译"));
+        Assert.False(IsDisabledByLabel(idle, "删除"));
 
-        // 页面忙碌：主操作禁用，kebab 也禁用（菜单里的动作此时都不能点）
+        // 删除是破坏性动作：error 色（与术语库行内的删除一致）；重新翻译是普通的文字按钮。
+        // 两个都是图标按钮：没有正文文字可按，按 aria-label 取标签再查颜色类。
+        Assert.Contains("error", ButtonTagByLabel(idle, "删除词条"));
+        Assert.DoesNotContain("error", ButtonTagByLabel(idle, "AI 重新翻译"));
+
+        // 操作列收成紧凑形态：两个常驻动作是只有图标的按钮（没有正文文字），补全是「图标 + 计数」
+        Assert.Contains("mdi-auto-fix", idle);
+        Assert.Contains("mdi-translate", idle);
+        Assert.Contains("mdi-delete-outline", idle);
+        Assert.DoesNotContain(">删除</span>", idle);
+        Assert.DoesNotContain("AI 重新翻译</span>", idle);
+        // 计数是按钮正文（不是绝对定位的角标：角标会压住相邻按钮）
+        Assert.Matches(@"mdi-auto-fix""[^>]*>\s*</i>\s*1\s*</span>", idle);
+        Assert.DoesNotContain("m-badge", idle);
+
+        // 整页上百行都是同名的「删除」：无障碍名称带上词条名，读屏时才知道删的是哪一条
+        Assert.Contains(@"aria-label=""删除词条 order.submit""", idle);
+        Assert.Contains(@"aria-label=""AI 重新翻译 order.submit""", idle);
+
+        // 页面忙碌：三个动作都禁用
         var busy = await RenderHtmlAsync(RowState.For(entry) with { Busy = true });
-        Assert.True(IsDisabled(busy, "补全 1 项"));
+        Assert.True(IsDisabledByLabel(busy, "AI 补全 1 项"));
+        Assert.True(IsDisabledByLabel(busy, "AI 重新翻译"));
+        Assert.True(IsDisabledByLabel(busy, "删除"));
 
-        // 别的行正在 AI 翻译：本行主操作仍可点（只有删除要禁），kebab 因删除被禁而禁用
+        // 别的行正在 AI 翻译：本行补全与重新翻译仍可点（只有删除要禁）
         var otherBusy = await RenderHtmlAsync(RowState.For(entry) with { AnyAiBusy = true });
-        Assert.False(IsDisabled(otherBusy, "补全 1 项"));
+        Assert.False(IsDisabledByLabel(otherBusy, "AI 补全 1 项"));
+        Assert.False(IsDisabledByLabel(otherBusy, "AI 重新翻译"));
+        Assert.True(IsDisabledByLabel(otherBusy, "删除"));
 
-        // 这一行正在 AI 翻译：动作整块换成进度提示
+        // 这一行正在 AI 翻译：动作整块换成进度提示（AI 随后会写回这条词条，此刻不能再删 / 再译）
         var filling = await RenderHtmlAsync(RowState.For(entry) with { Ai = EntryRow.AiState.Filling, Busy = true, AnyAiBusy = true });
         Assert.Contains("AI 补全中…", filling);
-        Assert.DoesNotContain("补全 1 项", filling);
-        Assert.DoesNotContain("补全缺失", filling);
+        Assert.False(HasButtonLabelled(filling, "AI 补全"));
+        Assert.False(HasButtonLabelled(filling, "AI 重新翻译"));
+        Assert.False(HasButtonLabelled(filling, "删除"));
         var retranslating = await RenderHtmlAsync(RowState.For(entry) with { Ai = EntryRow.AiState.Retranslating, Busy = true, AnyAiBusy = true });
         Assert.Contains("AI 重新翻译中…", retranslating);
+        Assert.False(HasButtonLabelled(retranslating, "AI 重新翻译"));
+        Assert.False(HasButtonLabelled(retranslating, "删除"));
 
-        // 各语种都已就绪：无事可做 → 「补全」按钮整个不渲染（不显示一个禁用的空动作）
+        // 各语种都已就绪：无事可做 → 「补全」按钮整个不渲染（不显示一个禁用的空动作）；重新翻译与删除仍在
         var ready = NewEntry(translations:
         [
             ("en-US", "Submit", TranslationStatus.Approved),
             ("ja-JP", "送信", TranslationStatus.AiTranslated)
         ]);
         var done = await RenderHtmlAsync(RowState.For(ready));
-        Assert.DoesNotContain("补全", done);
-        // 但 kebab 仍在：删除与重译始终可达
-        Assert.Contains(@"aria-label=""更多操作""", done);
+        Assert.False(HasButtonLabelled(done, "AI 补全"));
+        Assert.False(IsDisabledByLabel(done, "AI 重新翻译"));
+        Assert.False(IsDisabledByLabel(done, "删除"));
+    }
+
+    [Fact]
+    public async Task Row_Has_Neither_An_Edit_Button_Nor_An_Overflow_Menu()
+    {
+        // 单行译文直接在格子里改，常驻一个「编辑」按钮只是多余的入口；动作也不再藏进「⋯」菜单。
+        // 含换行的译文靠点击格子进侧栏（见 Clicking_A_Multiline_Cell_…），同样不需要这个按钮。
+        var pending = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
+        var multiline = NewEntry(translations: [("en-US", "Line one\nLine two", TranslationStatus.Approved)]);
+
+        var scenarios = new (string Name, RowState State)[]
+        {
+            ("有待补全的 AI 项", RowState.For(pending)),
+            ("含换行的译文", RowState.For(multiline)),
+            ("页面忙碌", RowState.For(pending) with { Busy = true }),
+            ("别的行在 AI 翻译", RowState.For(pending) with { AnyAiBusy = true }),
+        };
+
+        foreach (var (name, state) in scenarios)
+        {
+            var html = await RenderHtmlAsync(state);
+            Assert.False(HasButton(html, "编辑"), $"{name}：不应再有「编辑」按钮");
+            Assert.DoesNotContain("mdi-pencil-outline", html);
+            Assert.DoesNotContain("更多操作", html);
+            Assert.DoesNotContain("mdi-dots-horizontal", html);
+            Assert.True(HasButtonLabelled(html, "AI 重新翻译"), $"{name}：「AI 重新翻译」应直接可见");
+            Assert.True(HasButtonLabelled(html, "删除"), $"{name}：「删除」应直接可见");
+        }
+    }
+
+    [Fact]
+    public async Task Retranslate_Is_Not_Offered_Without_Target_Cultures_But_Delete_Stays()
+    {
+        // 单语种项目：没有非源语种可译，「AI 重新翻译」与「补全」都不渲染；删除照常
+        var html = await RenderHtmlAsync(RowState.For(NewEntry()) with { Cultures = ["zh-CN"], TargetCultures = [], Notes = [NoNotes] });
+
+        Assert.False(HasButtonLabelled(html, "AI 重新翻译"));
+        Assert.False(HasButtonLabelled(html, "AI 补全"));
+        Assert.False(IsDisabledByLabel(html, "删除"));
+    }
+
+    [Fact]
+    public async Task Retranslate_Tooltip_Names_What_It_Would_Overwrite()
+    {
+        // 菜单没了，原先写在菜单副标题里的后果改写进按钮的悬停说明：点名会被覆盖的已审核语种与数量
+        var withApproved = NewEntry(translations:
+        [
+            ("en-US", "Submit", TranslationStatus.Approved),
+            ("ja-JP", "送信", TranslationStatus.AiTranslated)
+        ]);
+        var approvedHtml = await RenderHtmlAsync(RowState.For(withApproved));
+        Assert.Contains("会覆盖 1 项已人工审核的译文（en-US）", approvedHtml);
+
+        // 没有已审核译文：说明只会覆盖 AI 已译的内容（点下去不弹确认）
+        var noneApproved = NewEntry(translations: [("en-US", "Submit", TranslationStatus.AiTranslated)]);
+        var noneHtml = await RenderHtmlAsync(RowState.For(noneApproved));
+        Assert.Contains("当前没有已人工审核的译文", noneHtml);
     }
 
     [Fact]
@@ -359,6 +449,84 @@ public sealed class EntryRowRenderTests
         Assert.Equal("en-US", harness.LastEdit.Culture);
         Assert.Equal("Submit order", harness.LastEdit.Value);
         Assert.False(row.PendingReported);
+    }
+
+    private const string EnCell = "order.submit · en-US";
+
+    [Fact]
+    public async Task Only_A_Multiline_Cell_Carries_A_Click_Handler()
+    {
+        // 含换行的格子只读，点它去侧栏改——所以只有它挂 click。其余格子的点击只是普通聚焦，
+        // 若也挂上，每次点进任意一格都要白白多一次电路往返（整页上百行 × 每个语种）。
+        var entry = NewEntry(translations:
+        [
+            ("en-US", "Line one\nLine two", TranslationStatus.Approved),
+            ("ja-JP", "送信", TranslationStatus.Approved)
+        ]);
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+
+        Assert.True(await harness.HasClickHandlerAsync(EnCell));
+        Assert.False(await harness.HasClickHandlerAsync("order.submit · ja-JP"));
+        Assert.False(await harness.HasClickHandlerAsync("order.submit · zh-CN"));
+        Assert.False(await harness.HasClickHandlerAsync("order.submit · 上下文与约束"));
+    }
+
+    [Fact]
+    public async Task Clicking_A_Multiline_Cell_Opens_The_Editor_With_A_Copy_Of_Unsaved_Drafts()
+    {
+        var entry = NewEntry(translations:
+        [
+            ("en-US", "Line one\nLine two", TranslationStatus.Approved),
+            ("ja-JP", "送信", TranslationStatus.Approved)
+        ]);
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+        var row = harness.Row;
+
+        // 没有草稿：照样能打开，交过去的是空集合
+        await harness.ClickCellAsync(EnCell);
+        Assert.Equal(1, harness.EditRequests);
+        Assert.Empty(harness.LastEditDrafts!);
+
+        // 别的格子里敲到一半（已失焦、未保存）再点这个格子：草稿带进抽屉，本行的草稿原样保留（取消抽屉不丢）
+        await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 2"));
+        await harness.ClickCellAsync(EnCell);
+
+        Assert.Equal(2, harness.EditRequests);
+        var handed = harness.LastEditDrafts!;
+        var draft = Assert.Single(handed);
+        Assert.Equal("ja-JP", draft.Key);
+        Assert.Equal("送信 2", draft.Value);
+        Assert.True(row.PendingReported);
+        Assert.Equal(0, harness.SavedEdits); // 打开抽屉不写库
+
+        // 交出去的是副本：之后行内继续改，不会反过来改动抽屉拿到的那份
+        await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 3"));
+        Assert.Equal("送信 2", handed["ja-JP"]);
+    }
+
+    [Fact]
+    public async Task Enter_On_A_Multiline_Cell_Opens_The_Editor_Instead_Of_Saving()
+    {
+        var entry = NewEntry(translations:
+        [
+            ("en-US", "Line one\nLine two", TranslationStatus.Approved),
+            ("ja-JP", "送信", TranslationStatus.Approved)
+        ]);
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+        var row = harness.Row;
+
+        // 含换行的格子只读、没有草稿可存：Enter 把键盘用户带去抽屉，而不是什么都不发生
+        await harness.InvokeAsync(() => row.SimulateKeyDown("en-US", "Enter"));
+        Assert.Equal(1, harness.EditRequests);
+        Assert.Equal(0, harness.SavedEdits);
+
+        // 单行格子：Enter 仍是「保存草稿」，不弹抽屉
+        await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 2"));
+        await harness.InvokeAsync(() => row.SimulateKeyDown("ja-JP", "Enter"));
+        Assert.Equal(1, harness.EditRequests);
+        Assert.Equal(1, harness.SavedEdits);
+        Assert.Equal("ja-JP", harness.LastEdit.Culture);
+        Assert.Equal("送信 2", harness.LastEdit.Value);
     }
 
     [Fact]
@@ -446,6 +614,10 @@ public sealed class EntryRowRenderTests
         /// <summary>行组件每次上报的「有没有未保存改动」，按时间序（用来断言翻转时才回调、销毁时撤账）。</summary>
         public List<bool> PendingReports { get; } = [];
 
+        /// <summary>打开侧栏编辑的请求次数与最后一次交给页面的草稿副本（用来断言草稿被带去抽屉、原行里保持不动）。</summary>
+        public int EditRequests { get; private set; }
+        public IReadOnlyDictionary<string, string>? LastEditDrafts { get; private set; }
+
         public void Refresh() => StateHasChanged();
 
         protected override void BuildRenderTree(RenderTreeBuilder builder)
@@ -472,24 +644,13 @@ public sealed class EntryRowRenderTests
             builder.AddComponentParameter(14, nameof(EntryRow.OnRequestAi), EventCallback.Factory.Create<bool>(this, _ => { }));
             builder.AddComponentParameter(15, nameof(EntryRow.OnRequestDelete), EventCallback.Factory.Create(this, () => { }));
             builder.AddComponentParameter(16, nameof(EntryRow.OnPendingChanged), EventCallback.Factory.Create<bool>(this, p => PendingReports.Add(p)));
-            builder.AddComponentReferenceCapture(17, c => Row = (ProbeRow)c);
+            builder.AddComponentParameter(17, nameof(EntryRow.OnRequestEdit), EventCallback.Factory.Create<IReadOnlyDictionary<string, string>>(this, drafts =>
+            {
+                EditRequests++;
+                LastEditDrafts = drafts;
+            }));
+            builder.AddComponentReferenceCapture(18, c => Row = (ProbeRow)c);
             builder.CloseComponent();
-        }
-    }
-
-    /// <summary>最小 Renderer：不输出 DOM，只驱动组件生命周期；组件内抛出的异常原样抛给测试。</summary>
-    private sealed class TestRenderer(IServiceProvider services) : Renderer(services, NullLoggerFactory.Instance)
-    {
-        public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
-
-        protected override void HandleException(Exception exception) => ExceptionDispatchInfo.Capture(exception).Throw();
-
-        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
-
-        public Task RenderRootAsync(IComponent component)
-        {
-            var id = AssignRootComponentId(component);
-            return Dispatcher.InvokeAsync(() => RenderRootComponentAsync(id));
         }
     }
 
@@ -508,6 +669,10 @@ public sealed class EntryRowRenderTests
 
         public EntryRow.CellEdit LastEdit => _host.LastEdit;
 
+        public int EditRequests => _host.EditRequests;
+
+        public IReadOnlyDictionary<string, string>? LastEditDrafts => _host.LastEditDrafts;
+
         /// <summary>行组件按时间序上报的「有没有未保存改动」。</summary>
         public IReadOnlyList<bool> PendingReports => _host.PendingReports;
 
@@ -515,6 +680,22 @@ public sealed class EntryRowRenderTests
         public Task InvokeAsync(Action action) => _renderer.Dispatcher.InvokeAsync(action);
 
         public Task InvokeAsync(Func<Task> action) => _renderer.Dispatcher.InvokeAsync(action);
+
+        /// <summary>这个输入框（按 aria-label 找）此刻有没有挂 click 处理器；读渲染树，静态 HTML 里看不到事件。</summary>
+        public Task<bool> HasClickHandlerAsync(string ariaLabel) =>
+            _renderer.Dispatcher.InvokeAsync(() => _renderer.FindEventHandlerId("input", "aria-label", ariaLabel, "onclick") is not null);
+
+        /// <summary>
+        /// 在这个输入框上触发一次真实的 click：取它当前的处理器 id，交给渲染器的事件管线分发——
+        /// 验证的是「标记里挂的处理器真的接到了组件逻辑」，而不是绕过标记直接调组件方法。
+        /// </summary>
+        public Task ClickCellAsync(string ariaLabel) =>
+            _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                var id = _renderer.FindEventHandlerId("input", "aria-label", ariaLabel, "onclick")
+                         ?? throw new Xunit.Sdk.XunitException($"input '{ariaLabel}' has no click handler");
+                await _renderer.DispatchEventAsync(id, null, new MouseEventArgs());
+            });
 
         public static async Task<RowHarness> StartAsync(RowState initial)
         {
