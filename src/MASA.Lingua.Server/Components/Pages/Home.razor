@@ -133,10 +133,7 @@
 
 @if (_isLoading)
 {
-    <div class="d-flex align-center py-8" Role="status">
-        <MProgressCircular Indeterminate Size="18" Width="2" Class="mr-3" />
-        <span class="text-body-2">正在加载当前项目的词条数据…</span>
-    </div>
+    <LoadingHint Text="正在加载当前项目的词条数据…" />
 }
 else
 {
@@ -259,11 +256,10 @@ else
         @if (_view == MatrixView.Entries)
         {
             <div class="lingua-toolbar pa-4">
-                <MSelect TItem="NsOption" TItemValue="string" TValue="string"
-                         Items="NamespaceOptions"
-                         ItemText="o => o.Label" ItemValue="o => o.Value"
-                         @bind-Value="_selectedNamespaceCode" @bind-Value:after="OnNamespaceChanged"
-                         Dense Outlined HideDetails="true" Class="lingua-filter-ns" aria-label="命名空间" />
+                @* 命名空间筛选可输入搜索（命名空间随导入数据增长，一个项目常有几十个）；
+                   取值约定见 NamespaceSelect：空串 = 全部，RootValue = 项目根，其余 = 命名空间编码。 *@
+                <NamespaceSelect Namespaces="CurrentNamespaces" Value="@_selectedNamespaceCode"
+                                 ValueChanged="OnNamespaceSelected" Class="lingua-filter-ns" />
                 @* 防抖在组件内完成：键击只重渲染输入框本身，停顿后才通知本页重新筛选（否则每个键击都整页重渲染两次） *@
                 <SearchBox Value="@_searchKeyword" ValueChanged="OnSearchChanged"
                            AriaLabel="搜索 Key、文案、上下文"
@@ -286,7 +282,7 @@ else
                 {
                     <span class="text-caption text--secondary d-flex align-center">
                         <MIcon Small Class="mr-1">mdi-pencil-outline</MIcon>
-                        点击译文格直接修改 · Enter 保存 · Esc 撤销 · 多行译文点击后在侧栏里改 · 悬停行看上下文与长度上限
+                        点击译文格直接修改 · Enter 保存 · Esc 撤销 · 多行译文点击后在侧栏里改 · 词条名下面一行是上下文说明，点击可改
                     </span>
                 }
                 <MButton Outlined Color="primary" LeftIconName="mdi-plus"
@@ -646,20 +642,6 @@ else
                OnCancel="() => _pendingDefaultCulture = null" />
 
 @code {
-    // ---- 命名空间下拉的选项（原生 option 的 Label/Value 拆成记录，喂给 MSelect） ----
-    private sealed record NsOption(string Value, string Label);
-
-    private List<NsOption> NamespaceOptions
-    {
-        get
-        {
-            var list = new List<NsOption> { new("", "全部命名空间"), new("__root__", "（项目根）") };
-            list.AddRange(CurrentNamespaces.Where(n => !string.IsNullOrEmpty(n.Code))
-                .Select(n => new NsOption(n.Code, n.Code + (n.IsShared ? " · 共享" : ""))));
-            return list;
-        }
-    }
-
     // ---- MTabs / MPagination 的值形状适配（StringNumber / 1 基页码） ----
     private StringNumber? ViewTabValue => (int)_view;
 

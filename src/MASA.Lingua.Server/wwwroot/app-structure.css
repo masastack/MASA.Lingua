@@ -28,6 +28,14 @@ pre.code {
 /* ---------- 词条矩阵 ---------- */
 .lingua-matrix td { vertical-align: middle; }
 
+/* 行高固定：每一行等高，悬停 / 聚焦 / 编辑都不改它（三处历史上让行高跳动的写法，见 EntryRow.razor 顶注）。
+   表格行的 height 是「最小高度」，内容更高才会撑开，所以关键是各格内容都放得进这个高度：
+   词条列 = 24px 键名行 + 16px 上下文行 = 40px，译文格 = 34px 输入框，操作列 = 28px 图标按钮，都在 44px 之内。
+   取 44px 而不是原来的自然高度 35px（输入框 34px + 边线）：上下文行常驻之后，词条列要放下这两行。
+   例外只有带校验备注 / 待复核标记的格子（.cell-notes）——那是内容，不是交互效果。
+   规则的形状由 MatrixRowHeightCssTests 钉住：悬停 / 聚焦的规则只许改外观，不许改尺寸。 */
+.lingua-matrix tbody tr { height: 44px; }
+
 /* AI 列贴住滚动区右缘（语种多时横向滚动仍可操作）：背景必须与卡片表面一致，否则滚动时下方内容透出来。
    注意用 surface-container 而不是 surface：Masa 的 .m-sheet（卡片）底色取 --m-theme-surface-container，
    而 --m-theme-surface 是应用背景——取错令牌列会偏色。这一取值与具体皮肤无关，任何皮肤下都成立。
@@ -73,37 +81,58 @@ pre.code {
 /* 空白的格子：虚线颜色再淡一档（有值的格子用 border-opacity 以上），配合「未翻译」占位符，扫一眼就能分出空格 */
 .cell.is-missing .cell-input { border-color: rgba(var(--m-theme-on-surface), var(--m-low-emphasis-opacity)); }
 
-/* 有未保存改动：实线主色一直亮着，与「保存 / 撤销」条一起提示这格还没落库 */
+/* 有未保存改动：实线主色一直亮着，与右端的「保存 / 撤销」图标（.cell-tools）一起提示这格还没落库 */
 .cell.is-dirty .cell-input { border-style: solid; border-color: rgb(var(--m-theme-primary)); }
 
 /* AI 已译：左侧信息色竖条（原 --chart-ai 的语义改由 info 通道承担） */
 .cell[data-status="ai"]::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: rgb(var(--m-theme-info)); }
 .cell[data-status="ai"] .cell-input { padding-left: 12px; }
 
-.cell-actions { margin-top: 4px; padding-left: 10px; gap: 6px; }
+/* 校验备注 / 待复核标记：摆在输入框下面，是矩阵里唯一仍会撑高一行的东西（它是内容，不是交互效果） */
 .cell-notes { margin-top: 4px; padding-left: 10px; gap: 4px 8px; }
 
-/* 词条列的详情副行（「上下文与约束」+ 长度上限）：默认收起，鼠标悬停本行或键盘聚焦到这个输入框才展开。
-   收起 / 展开用 max-height 而不是 display:none —— display:none 会把输入框从 Tab 序列里摘掉，
-   键盘用户就永远填不了上下文；overflow:hidden 只裁剪视觉，控件仍在焦点序列里，聚焦（:focus-within）即展开。
-   收起是为了让每行只有「键名 + 译文」两层信息：详情是整张矩阵里最长的一段自由文本，常驻会把行撑高、抢走译文的注意力。 */
-.lingua-detail {
-  max-height: 0; overflow: hidden; opacity: 0;
-  transition: max-height 150ms ease, opacity 150ms ease;
-}
-.lingua-matrix tbody tr:hover .lingua-detail,
-.lingua-detail:focus-within { max-height: 120px; opacity: 1; }
+/* 未保存格子的「保存 / 撤销」：两个图标按钮叠在输入框右端，绝对定位、脱离文档流，所以出现与否都不改这一行的高度。
+   以前是输入框下面多出一条按钮栏：改一格、点别处，这一行凭空 +32px，下面所有行被推下去。
+   top:0 + height:34px 与输入框同高（不能用 top:50%：有备注时 .cell 比输入框高）。
+   输入框的右内边距给它让位（两个 28px 图标 + 间距 + 右边距 ≈ 61px），长文本不会钻到按钮底下。 */
+.cell-tools { position: absolute; top: 0; right: 3px; height: 34px; display: flex; align-items: center; gap: 2px; }
+.cell.is-dirty .cell-input { padding-right: 66px; }
 
-/* 触摸屏没有悬停：常驻展开（否则上下文永远填不了）。键盘仍能 Tab 进收起状态的输入框，
-   聚焦触发上面的 :focus-within 展开，所以收起不会把控件从焦点序列里摘掉。 */
+/* 词条列第一行：键名 + 标签（共享 / 自动上报）。flex 单行不换行：窄屏下标签折到下一行会把这一行撑高。
+   min-height 24px = 标签（MChip Small）的高度，有没有标签这一行都一样高，键名的位置因此在各行一致。 */
+.lingua-key { display: flex; align-items: center; gap: 4px; min-height: 24px; white-space: nowrap; }
+
+/* 词条列第二行：上下文与约束（+ 长度上限），每行都占着这一行的位置，固定 16px 高。
+   以前是默认收起、悬停整行才从 max-height:0 展开——鼠标一扫过表格，行就来回变高，译文输入框跟着上下抖。
+   现在静止时只露出已填的内容（灰色小字，像副标题），空的就是一行空白；
+   悬停整行 / 聚焦才显出虚线框和占位符，提示「这里能写」。显隐只改边框与占位符的颜色，不改任何尺寸。
+   输入框始终在 Tab 序列里。仍与译文格共用 .cell-input 的字体与过渡，只覆写尺寸 / 静止态外观。 */
+.ctx-inline { display: flex; align-items: center; gap: 4px; height: 16px; }
+.ctx-input {
+  flex: 1 1 auto; min-width: 0;
+  height: 16px; padding: 0 4px; border-radius: 3px;
+  font-size: 12px; line-height: 14px;
+  border-color: transparent; background: transparent;
+  color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity));
+}
+.ctx-input::placeholder { color: transparent; }
+.ctx-limit { flex: none; line-height: 16px; }
+
+/* 四档外观，优先级从低到高：静止（无框、占位符透明）< 悬停整行（淡虚线 + 占位符）< 悬停输入框本身 < 聚焦（主色）。
+   整行悬停的选择器特异度（0,3,2）比 .cell-input:hover / :focus（0,2,0）高，会盖掉它们，
+   所以后两档在它之后用同等特异度再声明一次——后声明的赢。
+   聚焦的轮廓收细：这个框只有 16px 高，沿用译文格的 2px 内缩轮廓会盖住字形。 */
+.lingua-matrix tbody tr:hover .ctx-input { border-color: rgba(var(--m-theme-on-surface), var(--m-border-opacity)); }
+.lingua-matrix tbody tr:hover .ctx-input::placeholder,
+.lingua-matrix tbody tr .ctx-input:focus::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
+.lingua-matrix tbody tr .ctx-input:hover { border-color: rgba(var(--m-theme-on-surface), var(--m-high-emphasis-opacity)); }
+.lingua-matrix tbody tr .ctx-input:focus { border-color: rgb(var(--m-theme-primary)); outline-width: 1px; outline-offset: 0; }
+
+/* 触摸屏没有悬停：框和占位符常驻显出（否则上下文永远没有入口）。 */
 @media (hover: none) {
-  .lingua-detail { max-height: none; opacity: 1; }
+  .ctx-input { border-color: rgba(var(--m-theme-on-surface), var(--m-low-emphasis-opacity)); }
+  .ctx-input::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 }
-
-/* 与译文格同一套「虚线 → 悬停实线 → 聚焦主色」的交互（见 .cell-input），尺寸小一档：
-   它是副行，不该和译文格一样高，否则两行抢同一个视觉层级。 */
-.ctx-inline { display: flex; align-items: center; gap: 4px; padding: 6px 0 2px; }
-.ctx-input { height: 28px; padding: 0 8px; font-size: 12px; }
 
 /* ---------- 启动占位：关闭预渲染后电路建立前的空白兜底。
    交互内容渲染进来后占位不再是 body 的首个元素，自动隐藏——无需 JS。
@@ -122,10 +151,24 @@ body > .boot-splash:not(:first-child) { display: none; }
 }
 @keyframes ai-spin { to { transform: rotate(360deg); } }
 
-/* 尊重系统级减少动态效果设置（与原 app.css 行为一致） */
+/* 尊重系统级减少动态效果设置（与原 app.css 行为一致）。
+   过渡：一律压成瞬时。
+   动画：压成瞬时，并且只播一次。光压时长、不限次数是错的：无限循环的动画会以 0.01ms 一圈永远「在播」，
+   实际表现是冻在页面加载那一刻的某一帧（每次打开冻的位置还不一样），骨架屏的流光会停在半途。
+   限成一次后播完即回到起始样式，才是真的静止。
+   转圈 / 进度条（MProgressCircular / MProgressLinear；MButton 的 Loading 态里用的也是前者）不在动画这一条里：
+   它们是「正在忙」的唯一信号，属于必要动效；压掉后转圈只剩一段静止的弧线、进度条停在半路，看起来就像卡死了。
+   这里只是把它们排除在全局压缩之外（:not() 里点名），并没有给任何 .m-* 写样式。
+   新增别的无限循环的「忙碌指示」时，用这两个组件，或者在 :not() 的排除列表里补上。 */
 @media (prefers-reduced-motion: reduce) {
   .ai-spinner { animation: none; }
-  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+  *:not(.m-progress-circular, .m-progress-circular *, .m-progress-linear, .m-progress-linear *),
+  *:not(.m-progress-circular, .m-progress-circular *, .m-progress-linear, .m-progress-linear *)::before,
+  *:not(.m-progress-circular, .m-progress-circular *, .m-progress-linear, .m-progress-linear *)::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
 
 /* ==========================================================================

@@ -672,7 +672,7 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `transition-fast-in-fast-out` | `transition: .3s cubic-bezier(.25,.8,.25,1)` |
 | `transition-swing` | `transition: .3s cubic-bezier(.25,.8,.5,1)` |
 
-皮肤等级 **A**。但必须配 `@media (prefers-reduced-motion: reduce)` 关闭动画——本项目已在 `app-structure.css` 末尾全局处理。
+皮肤等级 **A**。但必须配 `@media (prefers-reduced-motion: reduce)` 关闭过渡与动画——本项目已在 `app-structure.css` 末尾全局处理：过渡与动画一律压成瞬时，**且动画只播一次**（只压时长、不限次数，无限循环的动画会以 0.01ms 一圈永远「在播」，冻在页面加载那一刻的某一帧）。**转圈与进度条（`MProgressCircular` / `MProgressLinear`）例外**：它们是「正在忙」的唯一信号，压掉后只剩一段静止的弧线、进度条停在半路，像卡死了，所以被 `:not()` 排除在那条规则之外。要新增别的无限循环的忙碌指示，用这两个组件，或在那条规则的排除列表里补上；`ReducedMotionCssTests` 守着这条规则的形状。
 
 ---
 
@@ -704,9 +704,11 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `.lingua-matrix td` | 表格单元格垂直居中（`MSimpleTable` 无此属性） | 否 |
 | `.lingua-matrix th.ai-col` / `td.ai-col` | 粘性 AI 列：`position: sticky` + 背景（Masa 无 `position-*`） | 是（token） |
 | `.cell` / `.cell-input` | 原生 `<input>` 的编辑形态（静止虚线 → 悬停实线 → 聚焦主色）；键击级性能优化依赖原生 input，不能用 `MTextField`；含换行译文的只读格带手形光标（点它去侧栏编辑） | 是（token） |
-| `.cell-actions` / `.cell-notes` | 单元格内「保存 / 撤销」条与备注的缩进几何 | 否 |
-| `.lingua-detail` | 词条列详情副行的折叠：`max-height` + `overflow`（悬停整行 / `:focus-within` 展开；`display:none` 会把输入框摘出 Tab 序列） | 否 |
-| `.ctx-inline` / `.ctx-input` | 「上下文与约束」副行：与 `.cell-input` 共用交互，只覆写高度 / 字号 / 行内 flex 间距 | 否 |
+| `.lingua-matrix tbody tr` | 矩阵行的固定高度（44px）。表格行的 `height` 是最小高度，放得下词条列的两行（24 + 16）与译文格的 34px 输入框，所以每行等高、悬停 / 聚焦 / 编辑都不变 | 否 |
+| `.lingua-key` | 词条列第一行（键名 + 共享 / 自动上报标签）：flex 单行 + `white-space: nowrap`，`min-height: 24px`（= `MChip Small` 的高度）。窄屏下标签折到第二行会把这一行撑高 | 否 |
+| `.ctx-inline` / `.ctx-input` / `.ctx-limit` | 词条列第二行「上下文与约束」（+ 长度上限）：固定 16px，与 `.cell-input` 共用字体与过渡。静止时边框与占位符透明、只露出已填内容；悬停整行 → 悬停输入框 → 聚焦只换颜色，不换尺寸；`@media (hover: none)` 下常驻显出（触摸屏没有悬停） | 是（token） |
+| `.cell-tools` | 未保存格子的「保存 / 撤销」图标按钮：绝对定位叠在输入框右端、脱离文档流，出现与否都不占位（`.cell.is-dirty .cell-input` 的 `padding-right` 给它让位）。Masa 没有 `position-*` 工具类 | 否 |
+| `.cell-notes` | 校验备注 / 待复核标记在输入框下方的缩进几何。它是矩阵里唯一仍随内容撑高一行的东西（内容，不是交互效果） | 否 |
 | `.boot-splash` / `.ai-spinner` | 电路建立前的静态占位（此时主题变量还没注入） | 是（带功能性回退） |
 | `.lingua-stack` / `.lingua-stack-tight` | flex column + gap（Masa 无 `gap-*`） | 否 |
 | `.lingua-toolbar` | flex wrap + 水平/垂直 gap（同上） | 否 |
@@ -727,6 +729,16 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 
 不满足 → 说明应该用组件属性或工具类。
 
+### 交互状态只改外观，不改尺寸
+
+悬停 / 聚焦 / 按下的规则（选择器里带 `:hover`、`:focus`、`:focus-within`、`:focus-visible`、`:active`）只许改**外观**：颜色、背景、边框的颜色与线型（solid / dashed / dotted）、轮廓、阴影、光标、透明度。不许改会让盒子变大变小或挪位置的属性——`padding`、`margin`、`height`、`max-height`、`display`、`border-width`、`transform` 等。词条矩阵里一行在悬停时变高，下面所有行连同正要点的输入框都会跟着跳，鼠标一扫过去整张表都在抖。
+
+- 要「悬停才显出来」的东西（如词条列的上下文输入框）：让它**始终占着位置**，悬停只给边框与占位符上色（见 `.ctx-input`）；
+- 要「编辑后才出现」的东西（如保存 / 撤销）：做成绝对定位的图标叠在已有元素上（见 `.cell-tools`），不要在下面多出一条；
+- 会跟着宽度换行的内容（如键名旁的标签）：放进不换行的 flex 单行（见 `.lingua-key`），别让窄屏把行撑高。
+
+`MatrixRowHeightCssTests` 守着这条规则：悬停 / 聚焦规则里出现尺寸类属性、行高不是固定 px 值、键名行可以换行、`.cell-tools` 回到文档流，都会让它失败。
+
 ### 已删除的类
 
 | 类 | 原因 |
@@ -735,6 +747,8 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `.zero` | 从未有规则（`LocalTime.razor` 里的死类） |
 | `.key` / `.act` | 从未有规则（表格单元格上的死类） |
 | `.lingua-metrics` / `.lingua-metric` / `.lingua-metric-value` | 语种完成度改成默认折叠的一行摘要（`MChip Small Tonal` 图例），分隔式指标条不再使用 |
+| `.lingua-detail` | 词条列的上下文副行曾「悬停才从 `max-height:0` 展开」，一行 35px → 58px，鼠标一扫过表格就上下抖。现在是常驻的固定高度行（`.ctx-inline`），悬停只换颜色 |
+| `.cell-actions` | 未保存格子的「保存 / 撤销」曾是输入框下面多出的一条按钮栏（一次编辑 +32px 行高）。现在是叠在输入框上的图标按钮（`.cell-tools`） |
 
 ---
 
