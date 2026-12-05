@@ -53,6 +53,7 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - 窄屏与对齐的细节：展开的语种完成度里，语种名一列定宽，各语种的堆叠条起点对齐；窄于 `sm` 断点时每条堆叠条整条换行，而不是被挤成一小截。顶栏在手机宽度下把 AI 入口收成纯图标（无障碍名称仍以可见的「AI · 模型名」开头）并隐藏用户名，项目 / 应用选择器因此保有可用的宽度。
 - 顶栏的项目、应用切换器支持输入搜索：点开后直接键入就能收窄列表，不必在几十项里翻（不区分大小写，只匹配看得见的名称）；↑↓ 高亮后 Enter 或 Tab 选中，点选照常可用。底层是 `MAutocomplete`，外面包了一层小组件 `SearchSelect`：Masa 的单选会把「删光输入框文字」当成「删掉当前选中项」，以前会因此把项目清成空、应用切换器消失、页面却还停在旧应用上。现在清空输入框会被忽略，没选新项就离开则把当前选中项的文字写回去。
 - 词条矩阵上方的命名空间筛选也支持输入搜索。命名空间来自导入 JSON 的顶层分组，没有数量上限，一个项目里常有几十个，键入几个字就能收窄（与顶栏切换器一致：不区分大小写，只匹配看得见的名称；↑↓ 高亮后 Enter 或 Tab 选中）；「全部命名空间」「（项目根）」仍固定在最前。实现是在 `SearchSelect` 外薄包一层 `NamespaceSelect`。其余的普通下拉（每页条数、发布内容模式、项目自己支持的几种语种）选项始终很少，有意保持原样；语种选择本来就能搜索。
+- `Microsoft.Extensions.AI` 与 `Microsoft.Extensions.AI.OpenAI` 升到 11.0.0（大版本）。它们的依赖要求几个公共库用 11.0.0 版本（`Microsoft.Extensions.Caching.Abstractions`、`Microsoft.Extensions.DependencyInjection.Abstractions`、`Microsoft.Extensions.Logging.Abstractions`、`Microsoft.Extensions.Primitives`、`System.Diagnostics.DiagnosticSource`、`System.Numerics.Tensors`），服务端因此会在 .NET 10 共享框架旁带上这些 11.0.0 程序集。客户端 SDK 的 `net8.0` 目标不受影响。
 
 ### 修复
 
