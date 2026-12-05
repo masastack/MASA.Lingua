@@ -9,50 +9,59 @@
    MTextField 的值回传（无论 Immediate 还是防抖）都会把每个键击变成一次 Blazor 电路消息，
    或者延迟草稿导致「Enter 保存」读到旧文本——矩阵一页上百格，这正是要避免的开销与语义破坏。 *@
 @implements IDisposable
+@* 行高固定：每一行等高，而且任何交互都不改它。这是版面约束，不是样式偏好——
+   表格里的行一旦在悬停 / 聚焦 / 编辑时变高，下面所有行连同正要点的输入框都会跟着跳，鼠标一扫过去整张表就在抖。
+   曾经踩过的三处，现在各自有对应的写法（规则与守卫测试见 MatrixRowHeightCssTests）：
+   ① 词条列的上下文说明不能「悬停才展开」：它是词条名下面常驻的一行固定高度的小字，悬停只换外观（边框、占位符），不换尺寸；
+   ② 「未保存」不能在输入框下面多出一条：保存 / 撤销是叠在输入框右端的两个图标按钮（.cell-tools，脱离文档流）；
+   ③ 词条列的键名 + 标签同在一行且不换行（.lingua-key）：窄屏下标签折到下一行会把这一行撑高。
+   行本身有固定高度（.lingua-matrix tbody tr），上面三处的内容都在这个高度之内。
+   唯一例外：格子里的校验备注 / 待复核标记（.cell-notes）是内容，不是交互效果，仍摆在输入框下面，有它的行会更高。 *@
 <tr>
     <td data-label="词条">
-        <code>
-            @if (!string.IsNullOrEmpty(Entry.NamespaceCode))
-            {
-                <span class="text--secondary">@Entry.NamespaceCode.</span>
-            }
-            @Entry.Key
-        </code>
-        @if (!IsSharedScope && Impact is { InheritingProjects: > 0 } impact)
-        {
-            <MChip Small Class="mt-1" title="@InheritedTitle">
-                共享 · @(impact.InheritingProjects) 个项目继承@(impact.OverridingProjects > 0 ? $"、{impact.OverridingProjects} 个已覆盖" : "")
-            </MChip>
-        }
-        else if (IsSharedScope && Impact is { InheritingProjects: > 0 } sharedImpact)
-        {
-            <MChip Small Color="warning" Class="mt-1" title="@SharedImpactTitle">
-                被 @(sharedImpact.InheritingProjects) 个项目继承、@(sharedImpact.OverridingProjects) 个项目已覆盖
-            </MChip>
-        }
-        @if (Entry.IsAutoReported)
-        {
-            <MChip Small Color="warning" Class="mt-1" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
-        }
-        @* 详情副行（上下文与约束 + 长度上限）默认收起，鼠标悬停整行或键盘聚焦到这个输入框才展开
-           （展开条件写在 .lingua-detail 的样式里：tbody tr:hover / .lingua-detail:focus-within）。
-           理由：它是矩阵里最长的一段自由文本，常驻会把每行撑高一截、把注意力从译文上抢走；
-           而它只有在「填上下文」「核对长度上限」这两种低频时刻才需要看。
-           收起用 max-height + overflow 而不是 display:none：输入框仍在 Tab 序列里，聚焦即展开，
-           键盘用户不会遇到一个点不到的控件。 *@
-        <div class="lingua-detail">
-            <div class="ctx-inline">
-                <input class="cell-input ctx-input"
-                       value="@Entry.Context"
-                       placeholder="上下文与约束（选填）"
-                       title="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
-                       aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
-                       @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
-                @if (Entry.MaxLength.HasValue)
+        @* 第一行：键名 + 标签，flex 单行不换行。标签不带 mt-1：它们和键名同行居中，上边距只会把这一行顶高。 *@
+        <div class="lingua-key">
+            <code>
+                @if (!string.IsNullOrEmpty(Entry.NamespaceCode))
                 {
-                    <MChip Small Class="ml-1" title="译文超过这个长度会在「检查报告」里报「超出长度限制」">长度 ≤ @Entry.MaxLength</MChip>
+                    <span class="text--secondary">@Entry.NamespaceCode.</span>
                 }
-            </div>
+                @Entry.Key
+            </code>
+            @if (!IsSharedScope && Impact is { InheritingProjects: > 0 } impact)
+            {
+                <MChip Small title="@InheritedTitle">
+                    共享 · @(impact.InheritingProjects) 个项目继承@(impact.OverridingProjects > 0 ? $"、{impact.OverridingProjects} 个已覆盖" : "")
+                </MChip>
+            }
+            else if (IsSharedScope && Impact is { InheritingProjects: > 0 } sharedImpact)
+            {
+                <MChip Small Color="warning" title="@SharedImpactTitle">
+                    被 @(sharedImpact.InheritingProjects) 个项目继承、@(sharedImpact.OverridingProjects) 个项目已覆盖
+                </MChip>
+            }
+            @if (Entry.IsAutoReported)
+            {
+                <MChip Small Color="warning" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
+            }
+        </div>
+        @* 第二行：上下文与约束（+ 长度上限）。每行都占着这一行的位置，高度固定，所以不会随鼠标上下跳。
+           静止时只露出已填的上下文（灰色小字，像副标题）；没填的是一行空白，悬停整行或聚焦才显出虚线框和占位符，
+           提示「这里能写」——显隐只靠边框 / 占位符的颜色，不改任何尺寸。
+           它是矩阵里最长的一段自由文本，所以刻意做成安静的小字，不和译文格抢注意力。
+           输入框始终在 Tab 序列里，键盘聚焦即显出虚线框；触摸屏没有悬停，常驻显出（见 .ctx-input 的样式）。
+           长度上限是纯文字不是 chip：chip 高 24px，这一行只有 16px。 *@
+        <div class="ctx-inline">
+            <input class="cell-input ctx-input"
+                   value="@Entry.Context"
+                   placeholder="上下文与约束（选填）"
+                   title="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
+                   aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
+                   @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
+            @if (Entry.MaxLength.HasValue)
+            {
+                <span class="ctx-limit text-caption text--secondary" title="译文超过这个长度会在「检查报告」里报「超出长度限制」">长度 ≤ @Entry.MaxLength</span>
+            }
         </div>
     </td>
     @for (var i = 0; i < Cultures.Count; i++)
@@ -94,14 +103,25 @@
                        @onclick="openEditor" />
                 @if (dirty)
                 {
-                    <div class="cell-actions d-flex flex-wrap align-center" role="group" aria-label="@($"{culture} 未保存的修改")">
-                        <span class="text-caption text--secondary mr-2">未保存</span>
-                        <MButton Small Color="primary" Disabled="@Busy" OnClick="@(() => SaveCellAsync(culture))">保存</MButton>
-                        <MButton Small Text Class="ml-2" Disabled="@Busy" OnClick="@(() => RevertCell(culture))">撤销</MButton>
-                        @if (overwritingApproved)
-                        {
-                            <span class="text-caption text--secondary ml-2" title="保存后这格译文会重新标记为已审核，原来的人工审核内容被替换">将覆盖已审核译文</span>
-                        }
+                    @* 未保存：保存 / 撤销是叠在输入框右端的两个图标按钮（.cell-tools 绝对定位、脱离文档流），
+                       而不是在输入框下面多出一条——那样这一行会凭空 +32px，下面所有行被推下去，改一格、点别处整张表就跳一下。
+                       「未保存」三个字没有了：实线主色边框与页头的「N 处修改未保存」已经在说；快捷键写在按钮的悬停说明里。
+                       「将覆盖已审核译文」移进保存按钮的悬停说明（图标按钮放不下一句话）；不换警示色：已审核的译文占多数，
+                       几乎每次编辑都会触发，染成警示色就等于每次保存都在喊危险，原来也只是一行灰色小字。
+                       aria-label 带词条名与语种：整页上百行都是同名的图标，读屏时得知道保存的是哪一格。 *@
+                    <div class="cell-tools" role="group" aria-label="@($"{culture} 未保存的修改")">
+                        <MButton Small Text Icon="true" Color="primary"
+                                 Disabled="@Busy"
+                                 title="@(overwritingApproved ? SaveOverwritesTitle : "保存（Enter）")"
+                                 aria-label="@($"保存 {EntryMatrix.DisplayKey(Entry)} · {culture}")"
+                                 IconName="mdi-check"
+                                 OnClick="@(() => SaveCellAsync(culture))" />
+                        <MButton Small Text Icon="true"
+                                 Disabled="@Busy"
+                                 title="撤销（Esc）"
+                                 aria-label="@($"撤销 {EntryMatrix.DisplayKey(Entry)} · {culture}")"
+                                 IconName="mdi-undo"
+                                 OnClick="@(() => RevertCell(culture))" />
                     </div>
                 }
                 @if (needsReview || stale || notes.Count > 0)
@@ -211,6 +231,9 @@
 @code {
     /// <summary>单元格编辑：语种 + 新文本。</summary>
     public readonly record struct CellEdit(string Culture, string Value);
+
+    /// <summary>保存按钮在「会顶掉人工审核过的译文」时的悬停说明。只提示、不再弹二次确认：编辑本身就是明确意图。</summary>
+    private const string SaveOverwritesTitle = "保存（Enter）：这格是人工审核过的译文，保存后会被替换并重新标记为已审核";
 
     /// <summary>含换行译文的格子在矩阵里只读：悬停说明为什么、怎么改。</summary>
     private const string MultilineHint = "这条译文含换行，单行输入框装不下（直接改会丢掉换行）。点击或按 Enter 在侧栏里修改";

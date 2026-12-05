@@ -1,0 +1,82 @@
+@* 命名空间筛选器（词条矩阵的工具行）：可输入搜索的单选，包的是 SearchSelect。
+   命名空间由导入 JSON 的顶层分组（每个顶层对象一个）或手工新增产生，没有数量上限，一个项目里常有几十个，
+   逐个翻下拉太慢；键入几个字就能收窄。固定两项在最前：「全部命名空间」「（项目根）」，其后是当前范围里的命名空间
+   （继承来的共享命名空间带「 · 共享」）。
+
+   取值约定（页面一侧）：空字符串 = 全部，RootValue = 项目根，其余 = 命名空间编码。
+   SearchSelect 把空字符串当成「清空输入框」吞掉（见它顶部的说明），而「全部」恰好就是空字符串，
+   所以选项里的「全部」改用哨兵值 AllOptionValue，只在本组件的边界与页面的空字符串互转——
+   页面的筛选逻辑（重建筛选、从检查报告定位到词条、切项目复位）因此一行都不用改。
+
+   可访问名称靠可见的 Label：SearchSelect 没有 CaptureUnmatchedValues，传 aria-label 会在运行时抛「找不到同名参数」。 *@
+<SearchSelect TItem="NsOption" Items="_options"
+              ItemText="o => o.Label" ItemValue="o => o.Value"
+              Value="@ToOptionValue(Value)" ValueChanged="OnSelected"
+              NoDataText="没有匹配的命名空间" Label="命名空间" Class="@Class" />
+
+@code {
+    /// <summary>页面一侧「项目根」的取值：筛出没有命名空间的词条（发布时是 JSON 根级的裸 key）。</summary>
+    public const string RootValue = "__root__";
+
+    /// <summary>选项里「全部命名空间」的取值。页面一侧的「全部」是空字符串，见顶注。</summary>
+    internal const string AllOptionValue = "__all__";
+
+    /// <summary>候选项：显示文字（也是搜索匹配的文字）与取值。</summary>
+    internal sealed record NsOption(string Value, string Label);
+
+    /// <summary>
+    /// 当前筛选值（页面一侧的约定）：空字符串 = 全部命名空间，<see cref="RootValue"/> = 项目根，其余 = 命名空间编码。
+    /// </summary>
+    [Parameter] public string? Value { get; set; }
+
+    /// <summary>选了另一项：取值沿用 <see cref="Value"/> 的约定（「全部」是空字符串）。</summary>
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>
+    /// 当前范围内的命名空间。请传稳定的集合实例：选项只在实例变化时重建——
+    /// SearchSelect 要稳定的 Items，每次渲染都 new 一份会让它把过滤结果整个重算。
+    /// </summary>
+    [Parameter, EditorRequired] public IReadOnlyList<TranslationNamespace> Namespaces { get; set; } = [];
+
+    [Parameter] public string? Class { get; set; }
+
+    private List<NsOption> _options = [];
+    private IReadOnlyList<TranslationNamespace>? _optionsFor;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(Namespaces, _optionsFor))
+        {
+            _optionsFor = Namespaces;
+            _options = BuildOptions(Namespaces);
+        }
+    }
+
+    /// <summary>
+    /// 固定两项在最前（全部、项目根），其后是命名空间：空编码（项目根本身）跳过，共享的带「 · 共享」。
+    /// 顺序沿用传入的顺序（页面把继承来的共享命名空间排在项目自己的前面）。
+    /// </summary>
+    internal static List<NsOption> BuildOptions(IEnumerable<TranslationNamespace> namespaces)
+    {
+        var options = new List<NsOption>
+        {
+            new(AllOptionValue, "全部命名空间"),
+            new(RootValue, "（项目根）"),
+        };
+        options.AddRange(namespaces
+            .Where(n => !string.IsNullOrEmpty(n.Code))
+            .Select(n => new NsOption(n.Code, n.Code + (n.IsShared ? " · 共享" : ""))));
+        return options;
+    }
+
+    /// <summary>页面取值 → 选项取值：空字符串（全部）换成哨兵值，其余原样。</summary>
+    internal static string ToOptionValue(string? pageValue) =>
+        string.IsNullOrEmpty(pageValue) ? AllOptionValue : pageValue;
+
+    /// <summary>选项取值 → 页面取值：哨兵值还原成空字符串，其余原样。</summary>
+    internal static string ToPageValue(string optionValue) =>
+        string.Equals(optionValue, AllOptionValue, StringComparison.Ordinal) ? string.Empty : optionValue;
+
+    /// <summary>SearchSelect 只会报「非空且确实变了」的新取值：还原成页面的约定再往上报。</summary>
+    private Task OnSelected(string value) => ValueChanged.InvokeAsync(ToPageValue(value));
+}

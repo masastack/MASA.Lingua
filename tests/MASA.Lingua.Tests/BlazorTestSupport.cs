@@ -44,9 +44,20 @@ internal sealed class TestRenderer(IServiceProvider services) : Renderer(service
     /// </para>
     /// </summary>
     public ulong? FindEventHandlerId(string elementName, string attributeName, string attributeValue, string eventName) =>
-        FindEventHandlerId(_rootComponentId, elementName, attributeName, attributeValue, eventName);
+        FindElement(elementName, attributeName, attributeValue) is { } element && element.EventHandlerIds.TryGetValue(eventName, out var id)
+            ? id
+            : null;
 
-    private ulong? FindEventHandlerId(int componentId, string elementName, string attributeName, string attributeValue, string eventName)
+    /// <summary>
+    /// 在当前渲染树里找「带指定属性值的元素」（文档顺序里的第一个），返回它此刻的全部属性与事件处理器；找不到返回 null。
+    /// 用来断言「这个元素现在在不在」（例如只有未保存的格子才有的按钮）以及它的 title / aria-label 等属性——
+    /// 比 HTML 字符串更能表达「渲染树里此刻有什么」，且能看到 HtmlRenderer 静态输出里没有的交互后状态。
+    /// 属性值取原始对象（字符串属性是 string）。必须在 <see cref="Dispatcher"/> 上调用。
+    /// </summary>
+    public RenderedElement? FindElement(string elementName, string attributeName, string attributeValue) =>
+        FindElement(_rootComponentId, elementName, attributeName, attributeValue);
+
+    private RenderedElement? FindElement(int componentId, string elementName, string attributeName, string attributeValue)
     {
         var frames = GetCurrentRenderTreeFrames(componentId);
         for (var i = 0; i < frames.Count; i++)
@@ -54,7 +65,7 @@ internal sealed class TestRenderer(IServiceProvider services) : Renderer(service
             var frame = frames.Array[i];
             if (frame.FrameType == RenderTreeFrameType.Component)
             {
-                if (FindEventHandlerId(frame.ComponentId, elementName, attributeName, attributeValue, eventName) is { } nested)
+                if (FindElement(frame.ComponentId, elementName, attributeName, attributeValue) is { } nested)
                 {
                     return nested;
                 }
@@ -68,29 +79,38 @@ internal sealed class TestRenderer(IServiceProvider services) : Renderer(service
             }
 
             // 元素的属性帧紧跟在元素帧后面，遇到第一个非属性帧为止
-            var matches = false;
-            ulong? handlerId = null;
+            var attributes = new Dictionary<string, object?>(StringComparer.Ordinal);
+            var handlers = new Dictionary<string, ulong>(StringComparer.Ordinal);
             for (var j = i + 1; j < i + frame.ElementSubtreeLength && frames.Array[j].FrameType == RenderTreeFrameType.Attribute; j++)
             {
                 var attribute = frames.Array[j];
-                if (attribute.AttributeName == attributeName && attribute.AttributeValue as string == attributeValue)
+                if (attribute.AttributeEventHandlerId > 0)
                 {
-                    matches = true;
+                    handlers[attribute.AttributeName] = attribute.AttributeEventHandlerId;
                 }
-                else if (attribute.AttributeName == eventName && attribute.AttributeEventHandlerId > 0)
+                else
                 {
-                    handlerId = attribute.AttributeEventHandlerId;
+                    attributes[attribute.AttributeName] = attribute.AttributeValue;
                 }
             }
 
-            if (matches)
+            if (attributes.TryGetValue(attributeName, out var value) && value as string == attributeValue)
             {
-                return handlerId;
+                return new RenderedElement(attributes, handlers);
             }
         }
 
         return null;
     }
+}
+
+/// <summary><see cref="TestRenderer.FindElement"/> 找到的元素：普通属性（名 → 值）与挂了处理器的事件（名 → 处理器 id）。</summary>
+internal sealed record RenderedElement(
+    IReadOnlyDictionary<string, object?> Attributes,
+    IReadOnlyDictionary<string, ulong> EventHandlerIds)
+{
+    /// <summary>字符串属性的值；没有这个属性（或不是字符串）返回 null。</summary>
+    public string? Text(string attributeName) => Attributes.TryGetValue(attributeName, out var value) ? value as string : null;
 }
 
 /// <summary>

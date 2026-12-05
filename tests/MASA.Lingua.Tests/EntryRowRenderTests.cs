@@ -46,7 +46,8 @@ public sealed class EntryRowRenderTests
             Key = key,
             SourceText = source,
             Namespace = namespaceCode is null ? null : new TranslationNamespace { Code = namespaceCode }
-        };        entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = "zh-CN", Text = source, Status = TranslationStatus.Approved });
+        };
+        entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = "zh-CN", Text = source, Status = TranslationStatus.Approved });
         foreach (var (culture, text, status) in translations)
         {
             entry.Translations.Add(new TranslationValue { EntryId = entry.Id, Culture = culture, Text = text, Status = status });
@@ -194,10 +195,10 @@ public sealed class EntryRowRenderTests
     }
 
     [Fact]
-    public async Task Context_Input_Shares_The_Translation_Cell_Style_And_Is_Collapsed_Until_Hover()
+    public async Task Context_Input_Shares_The_Translation_Cell_Style_And_Always_Occupies_A_Line_Under_The_Key()
     {
-        // 词条列的「上下文与约束」用与译文格同一套类（cell-input）——虚线 / 悬停实线 / 聚焦主色的交互
-        // 由同一条 CSS 规则给出，两处不会各自漂移；尺寸差异只靠 ctx-input 覆写高度与字号。
+        // 词条列的「上下文与约束」与译文格共用同一套类（cell-input）——字体与过渡由同一条 CSS 规则给出，两处不会各自漂移；
+        // 尺寸与静止态外观靠 ctx-input 覆写（静止时边框、占位符都是透明的，只露出已填的内容）。
         var entry = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
         entry.Context = "收银台底部主按钮";
         entry.MaxLength = 12;
@@ -209,11 +210,125 @@ public sealed class EntryRowRenderTests
         Assert.Contains("ctx-input", ctx);
         Assert.Contains(@"value=""收银台底部主按钮""", ctx);
 
-        // 详情副行包在可折叠容器里：默认收起、悬停整行或聚焦时展开（规则见 app-structure.css 的 .lingua-detail）
-        Assert.Matches(@"<div class=""lingua-detail"">\s*<div class=""ctx-inline"">", html);
+        // 上下文行紧跟在键名行后面，常驻渲染：不再包在悬停才展开的折叠容器里——
+        // 那会让一行随鼠标在 35px / 58px 之间来回变高，同一行的译文输入框跟着上下抖（见 MatrixRowHeightCssTests）。
+        Assert.DoesNotContain("lingua-detail", html);
+        Assert.Matches(@"</div>\s*<div class=""ctx-inline"">", html);
 
-        // 长度上限仍在（收起不等于丢信息）
-        Assert.Contains("长度 ≤ 12", html);
+        // 长度上限是灰色小字，不是 24px 高的 chip：chip 比这一行（16px）高，会把行撑开
+        Assert.Matches(@"<span class=""ctx-limit[^""]*""[^>]*>长度 ≤ 12</span>", html);
+        Assert.DoesNotMatch(@"m-chip[^>]*>[^<]*长度", html);
+    }
+
+    [Fact]
+    public async Task Key_Cell_Has_The_Same_Two_Lines_Whatever_Context_Or_Tags_The_Entry_Has()
+    {
+        // 行高固定的前提：词条列永远是「键名 + 标签（一行）」「上下文（一行）」两行，
+        // 没有上下文、没有标签的词条也一样——差别只在内容，不在行数，各行的键名因此对得齐。
+        var withContext = NewEntry();
+        withContext.Context = "收银台底部主按钮";
+        withContext.MaxLength = 12;
+        var autoReported = NewEntry();
+        autoReported.IsAutoReported = true;
+        var impact = new SharedEntryImpact(2, 0, []);
+
+        var scenarios = new (string Name, RowState State, string[] Chips)[]
+        {
+            ("没有上下文、没有标签", RowState.For(NewEntry()), []),
+            ("有上下文与长度上限", RowState.For(withContext), []),
+            ("共享标签 + 自动上报标签", RowState.For(autoReported) with { Impact = impact }, ["共享 · 2 个项目继承", "自动上报"]),
+            ("共享范围里的被继承标签", RowState.For(NewEntry()) with { Impact = impact, IsSharedScope = true }, ["被 2 个项目继承"]),
+        };
+
+        foreach (var (name, state, chips) in scenarios)
+        {
+            var html = await RenderHtmlAsync(state);
+
+            Assert.True(Regex.Matches(html, @"class=""lingua-key""").Count == 1, $"{name}：应恰有一行键名行");
+            Assert.True(Regex.Matches(html, @"class=""ctx-inline""").Count == 1, $"{name}：应恰有一行上下文行（没有上下文也要有）");
+            _ = InputTag(html, "order.submit · 上下文与约束"); // 上下文输入框常驻，找不到会抛
+
+            var keyLine = html.IndexOf(@"class=""lingua-key""", StringComparison.Ordinal);
+            var contextLine = html.IndexOf(@"class=""ctx-inline""", StringComparison.Ordinal);
+            Assert.True(keyLine < contextLine, $"{name}：键名行应在上下文行之上");
+
+            // 标签落在键名行里（键名行 flex 单行不换行），而不是挤到上下文行之后
+            foreach (var chip in chips)
+            {
+                var at = html.IndexOf(chip, StringComparison.Ordinal);
+                Assert.True(at > keyLine && at < contextLine, $"{name}：标签「{chip}」应在键名行里（位置 {at}，键名行 {keyLine}，上下文行 {contextLine}）");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Unsaved_Cell_Gets_Icon_Tools_On_Top_Of_Its_Input_And_They_Save_And_Revert()
+    {
+        // 未保存的「保存 / 撤销」是叠在输入框右端的两个图标按钮（.cell-tools，绝对定位、脱离文档流），
+        // 不是输入框下面多出的一条——那样一次编辑会让这一行凭空 +32px，把下面所有行推下去。
+        // 这里验证渲染树里的标记与接线：出现 / 消失的时机、无障碍名称与说明、点击真的走到组件逻辑。
+        var entry = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+        const string Save = "保存 order.submit · en-US";
+        const string Revert = "撤销 order.submit · en-US";
+
+        // 没有改动：没有工具，也没有旧的按钮栏
+        Assert.Null(await harness.FindElementAsync("div", "class", "cell-tools"));
+        Assert.Null(await harness.FindElementAsync("button", "aria-label", Save));
+
+        // 失焦（草稿与已存值不同）：工具出现，图标按钮、名称带词条名与语种
+        await harness.InvokeAsync(() => harness.Row.SimulateBlur("en-US", "Submit order"));
+
+        var tools = await harness.FindElementAsync("div", "class", "cell-tools");
+        Assert.NotNull(tools);
+        Assert.Equal("group", tools.Text("role"));
+        Assert.Equal("en-US 未保存的修改", tools.Text("aria-label"));
+        Assert.Null(await harness.FindElementAsync("div", "class", "cell-actions")); // 旧的按钮栏不复存在
+
+        var save = await harness.FindElementAsync("button", "aria-label", Save);
+        var revert = await harness.FindElementAsync("button", "aria-label", Revert);
+        Assert.NotNull(save);
+        Assert.NotNull(revert);
+        Assert.Contains("Enter", save.Text("title"));
+        Assert.Equal("撤销（Esc）", revert.Text("title"));
+        // 这格是已审核的译文：「会被替换」的提示进了保存按钮的悬停说明（不再是输入框下面的一行灰字）
+        Assert.Contains("人工审核过", save.Text("title"));
+
+        // 点保存：以草稿值回调页面，工具随之消失
+        await harness.ClickAsync("button", Save);
+        Assert.Equal(1, harness.SavedEdits);
+        Assert.Equal(new EntryRow.CellEdit("en-US", "Submit order"), harness.LastEdit);
+        Assert.Null(await harness.FindElementAsync("div", "class", "cell-tools"));
+
+        // 再改一次、点撤销：不写库，草稿清掉，工具消失
+        await harness.InvokeAsync(() => harness.Row.SimulateBlur("en-US", "Submit again"));
+        Assert.NotNull(await harness.FindElementAsync("div", "class", "cell-tools"));
+        await harness.ClickAsync("button", Revert);
+        Assert.Equal(1, harness.SavedEdits);
+        Assert.False(harness.Row.PendingReported);
+        Assert.Null(await harness.FindElementAsync("div", "class", "cell-tools"));
+    }
+
+    [Fact]
+    public async Task Save_Tooltip_Only_Warns_About_Overwriting_When_The_Cell_Is_Approved()
+    {
+        // 「将覆盖已审核译文」：只在这格是人工审核过的非空译文时才出现在保存按钮的悬停说明里。
+        var entry = NewEntry(translations:
+        [
+            ("en-US", "Submit", TranslationStatus.Approved),
+            ("ja-JP", "送信", TranslationStatus.AiTranslated)
+        ]);
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+
+        await harness.InvokeAsync(() => harness.Row.SimulateBlur("en-US", "Submit order"));
+        await harness.InvokeAsync(() => harness.Row.SimulateBlur("ja-JP", "送信 2"));
+
+        var approved = await harness.FindElementAsync("button", "aria-label", "保存 order.submit · en-US");
+        var aiTranslated = await harness.FindElementAsync("button", "aria-label", "保存 order.submit · ja-JP");
+        Assert.NotNull(approved);
+        Assert.NotNull(aiTranslated);
+        Assert.Contains("人工审核过", approved.Text("title"));
+        Assert.Equal("保存（Enter）", aiTranslated.Text("title"));
     }
 
     [Fact]
@@ -689,13 +804,20 @@ public sealed class EntryRowRenderTests
         /// 在这个输入框上触发一次真实的 click：取它当前的处理器 id，交给渲染器的事件管线分发——
         /// 验证的是「标记里挂的处理器真的接到了组件逻辑」，而不是绕过标记直接调组件方法。
         /// </summary>
-        public Task ClickCellAsync(string ariaLabel) =>
+        public Task ClickCellAsync(string ariaLabel) => ClickAsync("input", ariaLabel);
+
+        /// <summary>同上，对象换成任意元素（如图标按钮）：按元素名 + aria-label 找到它，经渲染器事件管线触发 click。</summary>
+        public Task ClickAsync(string elementName, string ariaLabel) =>
             _renderer.Dispatcher.InvokeAsync(async () =>
             {
-                var id = _renderer.FindEventHandlerId("input", "aria-label", ariaLabel, "onclick")
-                         ?? throw new Xunit.Sdk.XunitException($"input '{ariaLabel}' has no click handler");
+                var id = _renderer.FindEventHandlerId(elementName, "aria-label", ariaLabel, "onclick")
+                         ?? throw new Xunit.Sdk.XunitException($"{elementName} '{ariaLabel}' has no click handler");
                 await _renderer.DispatchEventAsync(id, null, new MouseEventArgs());
             });
+
+        /// <summary>当前渲染树里带这个属性值的元素（读它的 title / aria-label 等属性，或确认它此刻不在）；没有则 null。</summary>
+        public Task<RenderedElement?> FindElementAsync(string elementName, string attributeName, string attributeValue) =>
+            _renderer.Dispatcher.InvokeAsync(() => _renderer.FindElement(elementName, attributeName, attributeValue));
 
         public static async Task<RowHarness> StartAsync(RowState initial)
         {

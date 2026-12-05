@@ -118,10 +118,7 @@
 
 @if (_isLoading)
 {
-    <div class="d-flex align-center py-8" Role="status">
-        <MProgressCircular Indeterminate Size="18" Width="2" Class="mr-3" />
-        <span class="text-body-2">正在加载术语与词条数据…</span>
-    </div>
+    <LoadingHint Text="正在加载术语与词条数据…" />
 }
 else
 {

@@ -288,7 +288,7 @@ public partial class Home
     private void RebuildFilter()
     {
         IEnumerable<TranslationEntry> query = _scopeEntries;
-        if (_selectedNamespaceCode == "__root__")
+        if (_selectedNamespaceCode == NamespaceSelect.RootValue)
         {
             query = query.Where(e => string.IsNullOrEmpty(e.NamespaceCode));
         }
@@ -319,6 +319,16 @@ public partial class Home
     {
         ResetPage();
         RebuildFilter();
+    }
+
+    /// <summary>
+    /// 命名空间筛选器选了另一项：记下新取值再按它筛选。取值约定见 <see cref="NamespaceSelect"/>
+    /// （空串 = 全部，<see cref="NamespaceSelect.RootValue"/> = 项目根，其余 = 命名空间编码），与 <c>_selectedNamespaceCode</c> 一致。
+    /// </summary>
+    private void OnNamespaceSelected(string code)
+    {
+        _selectedNamespaceCode = code;
+        OnNamespaceChanged();
     }
 
     /// <summary>搜索框（已防抖）确认了新的关键词。</summary>

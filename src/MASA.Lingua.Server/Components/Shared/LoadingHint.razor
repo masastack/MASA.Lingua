@@ -1,0 +1,19 @@
+@* 页面级「正在加载」提示：页面中间一个转圈 + 一行文字。
+
+   Home / Glossary / ImportExport 三个页面共用这一份。此前三页各自手写同一段标记，一次「内联样式改工具类」的整理
+   把三处的 justify-center 一并弄丢（py-16、转圈尺寸也被一起缩小），提示变成贴左的一小行，页面中间一片空白；
+   这类样式缺失既没有编译警告、也没有运行期报错，只有人眼能发现。集中到一处，样式只有一个出处，LoadingHintTests 钉住它。
+
+   只用在「整页还没有内容可看」的时候。已经有内容、只是局部在忙的提示（如导入页的「正在编译 xx.json…」、
+   词条行里的「AI 翻译中…」）要贴着内容，保持各自的写法。
+   间距用 mr-3（12px）而不是内联 gap：Masa 的工具类里没有 gap-*，也不写内联 style。 *@
+<div class="d-flex align-center justify-center py-16" role="status">
+    <MProgressCircular Indeterminate Size="22" Width="2" Class="mr-3" />
+    <span class="text-body-2">@Text</span>
+</div>
+
+@code {
+    /// <summary>提示文字，写清楚在加载什么，如「正在加载当前项目的词条数据…」。</summary>
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = "";
+}
