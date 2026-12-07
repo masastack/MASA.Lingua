@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Masa.BuildingBlocks.Globalization.I18n" Version="1.2.0-preview.18" />
+    <PackageReference Include="Masa.BuildingBlocks.Globalization.I18n" Version="1.2.0-preview.21" />
     <PackageReference Include="Masa.Contrib.Globalization.I18n" Version="1.2.0-preview.18" />
     <!-- UseI18n / RequestCultureProvider 来自 Globalization.I18n.AspNetCore 与 ASP.NET Core 框架本身 -->
     <PackageReference Include="Masa.Contrib.Globalization.I18n.AspNetCore" Version="1.2.0-preview.18" />
