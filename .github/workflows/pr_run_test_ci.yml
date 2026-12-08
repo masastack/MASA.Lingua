@@ -24,7 +24,6 @@ jobs:
       - name: Build (Release)
         run: dotnet build -c Release
 
-      # Integration tests spin up a real PostgreSQL via Testcontainers (docker is available on ubuntu runners).
       - name: Test
         run: dotnet test -c Release --no-build --verbosity normal
 

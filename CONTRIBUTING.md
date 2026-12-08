@@ -10,7 +10,6 @@ Thanks for your interest in contributing! This document covers the development e
 |---|---|---|
 | .NET SDK | 10.0 | pinned via [global.json](global.json); SDK packages target `net8.0;net10.0` |
 | Node.js | >= 18 | only for `packages/lingua-vue` (adapter + `lingua-sync` CLI) |
-| Docker | any recent | required by integration tests ([Testcontainers](https://dotnet.testcontainers.org/) runs a real PostgreSQL) |
 
 ## Build and test
 
@@ -18,14 +17,14 @@ Thanks for your interest in contributing! This document covers the development e
 # Build the whole solution
 dotnet build -c Release
 
-# Run the .NET test suite (integration tests spin up PostgreSQL via Testcontainers)
+# Run the .NET test suite
 dotnet test -c Release
 
 # Run the lingua-vue test suite
 cd packages/lingua-vue && npm install && npm test
 ```
 
-Tests use [Testcontainers.PostgreSql](https://www.nuget.org/packages/Testcontainers.PostgreSql) — no local database setup is needed, but a working Docker daemon is required.
+The .NET tests are unit and component-render tests — they need neither a database nor Docker.
 
 ## Project layout
 

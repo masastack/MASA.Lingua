@@ -1,6 +1,6 @@
 <!--
   Thanks for contributing! Please keep the PR focused on one logical change.
-  CI runs: dotnet build/test (Testcontainers PostgreSQL), node --test for lingua-vue, dotnet format check.
+  CI runs: dotnet build/test, node --test for lingua-vue, dotnet format check.
 -->
 
 ## What does this PR do?

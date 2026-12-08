@@ -10,7 +10,6 @@
 |---|---|---|
 | .NET SDK | 10.0 | 由 [global.json](global.json) 钉住；SDK 包目标 `net8.0;net10.0` |
 | Node.js | >= 18 | 仅 `packages/lingua-vue`（适配器 + `lingua-sync` CLI）需要 |
-| Docker | 任意近期版本 | 集成测试需要（[Testcontainers](https://dotnet.testcontainers.org/) 会拉起真实 PostgreSQL） |
 
 ## 构建与测试
 
@@ -18,14 +17,14 @@
 # 构建整个解决方案
 dotnet build -c Release
 
-# 运行 .NET 测试套件（集成测试通过 Testcontainers 启动真实 PostgreSQL）
+# 运行 .NET 测试套件
 dotnet test -c Release
 
 # 运行 lingua-vue 测试套件
 cd packages/lingua-vue && npm install && npm test
 ```
 
-测试使用 [Testcontainers.PostgreSql](https://www.nuget.org/packages/Testcontainers.PostgreSql)——不需要本地装数据库，但要求 Docker 守护进程可用。
+.NET 测试是单元测试与组件渲染测试，不依赖数据库，也不需要 Docker。
 
 ## 项目结构
 

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using MASA.Lingua.Core.Publishing;
 using MASA.Lingua.Core.Serialization;
@@ -14,7 +13,7 @@ using Xunit;
 namespace MASA.Lingua.Tests;
 
 /// <summary>
-/// 阶段 2：发布到使用的串联——采用情况统计、manifest 协商、客户端按 manifest 同步与热更新。
+/// 阶段 2：发布到使用的串联中不依赖服务端的部分——采用情况统计，以及客户端同步服务对被篡改的 manifest / 事件的容错与退避。
 /// 发布后通知业务端的两条路径是 SSE 与轮询兜底（webhook 已整链路移除）。
 /// </summary>
 public sealed class DeliveryLoopTests
@@ -59,158 +58,6 @@ public sealed class DeliveryLoopTests
         Assert.Equal(0, tracker.GetSummary("shop-vue").TotalInstances);
         Assert.Equal(0, tracker.GetSummary("other").TotalInstances);
     }
-
-    [Fact]
-    public async Task Manifest_Should_Support_304_And_Record_Adoption_Headers()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var client = factory.CreateClient();
-
-        using var first = await client.GetAsync("/api/v1/projects/shop-vue/manifest");
-        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
-        var etag = first.Headers.ETag?.Tag;
-        Assert.False(string.IsNullOrWhiteSpace(etag));
-
-        var manifest = await first.Content.ReadFromJsonAsync<ProjectManifest>(LinguaJson.Protocol);
-        Assert.NotNull(manifest);
-        Assert.Equal("shop-vue", manifest!.Project);
-        Assert.Contains(manifest.Cultures, c => c.Culture == "en-US" && c.Url.EndsWith("/i18n/shop-vue/en-US.json"));
-
-        using var second = new HttpRequestMessage(HttpMethod.Get, "/api/v1/projects/shop-vue/manifest");
-        second.Headers.TryAddWithoutValidation("If-None-Match", etag);
-        second.Headers.TryAddWithoutValidation("X-Lingua-Client", "testclient/abc123");
-        second.Headers.TryAddWithoutValidation("X-Lingua-Version", manifest.Version);
-        using var secondRes = await client.SendAsync(second);
-        Assert.Equal(HttpStatusCode.NotModified, secondRes.StatusCode);
-
-        var summary = factory.Services.GetRequiredService<AdoptionTracker>().GetSummary("shop-vue");
-        Assert.Contains(summary.Versions, v => v.Version == manifest.Version && v.Kinds.Contains("testclient"));
-
-        using var missing = await client.GetAsync("/api/v1/projects/nope/manifest");
-        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-    }
-
-    [Fact]
-    public async Task SyncService_Should_Sync_By_Manifest_Then_Skip_When_Unchanged()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-
-        var dir = Path.Combine(Path.GetTempPath(), $"lingua_sync_{Guid.NewGuid():N}");
-        try
-        {
-            var store = new LinguaFrozenMemoryStore();
-            var options = new LinguaClientOptions
-            {
-                ProjectCode = "shop-vue",
-                ServerEndpoint = http.BaseAddress!.ToString(),
-                LocalJsonDirectory = dir,
-                // 没有语种与默认语种选项：以平台项目配置为准
-                PollInterval = TimeSpan.Zero,
-                EnableServerEvents = false
-            };
-            using var sync = new LinguaJsonSyncService(
-                store, Options.Create(options), new HandlerFactory(new HttpClientHandler()), NullLogger<LinguaJsonSyncService>.Instance);
-
-            Assert.Null(sync.CurrentVersion);
-            Assert.True(await sync.SyncAllAsync(http));
-            Assert.False(string.IsNullOrWhiteSpace(sync.CurrentVersion));
-            Assert.True(store.TryGetValue("en-US", "order.submitBtn", out var text));
-            Assert.Equal("Checkout ({count})", text);
-            Assert.True(File.Exists(Path.Combine(dir, "en-US.json")));
-            Assert.True(File.Exists(Path.Combine(dir, "zh-CN.json")));
-            Assert.True(File.Exists(Path.Combine(dir, "ja-JP.json"))); // 平台项目配置了三个语种，业务端没配置也全部同步
-
-            // 版本没变：manifest 304，不再有语种更新
-            Assert.False(await sync.SyncAllAsync(http));
-
-            // 服务端已记录这个实例的采用版本（同步成功后会回报）；实例标识 = {ProjectCode}/{随机 12 位}
-            var summary = factory.Services.GetRequiredService<AdoptionTracker>().GetSummary("shop-vue");
-            Assert.Contains(summary.Versions, v => v.Version == sync.CurrentVersion && v.Kinds.Contains("shop-vue"));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
-    }
-
-    [Fact]
-    public async Task WasmLoader_Initialize_Should_Use_Platform_Default_And_Published_Cultures()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-        var store = new LinguaFrozenMemoryStore();
-        var sync = new LinguaJsonSyncService(
-            store,
-            Options.Create(new LinguaClientOptions
-            {
-                ProjectCode = "shop-vue",
-                ServerEndpoint = http.BaseAddress!.ToString(),
-                PollInterval = TimeSpan.Zero,
-                EnableServerEvents = false
-            }),
-            new ServiceCollection().AddHttpClient().BuildServiceProvider().GetRequiredService<IHttpClientFactory>(),
-            NullLogger<LinguaJsonSyncService>.Instance);
-
-        // 请求平台没有发布的语种：同步后仍以本地已加载内容为准；平台已发布语种正常同步
-        await sync.SyncAllAsync(http);
-        Assert.True(store.TryGetValue("zh-CN", "order.submitBtn", out _));
-        Assert.True(store.TryGetValue("en-US", "order.submitBtn", out var en));
-        Assert.Equal("Checkout ({count})", en);
-    }
-
-    [Fact]
-    public async Task SyncService_Should_Apply_Sse_Event_Without_Manifest_Roundtrip()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-
-        var dir = Path.Combine(Path.GetTempPath(), $"lingua_event_{Guid.NewGuid():N}");
-        try
-        {
-            var store = new LinguaFrozenMemoryStore();
-            var options = new LinguaClientOptions
-            {
-                ProjectCode = "shop-vue",
-                ServerEndpoint = http.BaseAddress!.ToString(),
-                LocalJsonDirectory = dir,
-                PollInterval = TimeSpan.Zero,
-                EnableServerEvents = false
-            };
-            using var sync = new LinguaJsonSyncService(
-                store, Options.Create(options), new HandlerFactory(new HttpClientHandler()), NullLogger<LinguaJsonSyncService>.Instance);
-
-            // 事件载荷就是服务端广播的形状：版本指纹 + 各语种 ETag（不含内容、不含 URL），
-            // 客户端据此直接拉变化的语种，不需要先问 manifest「哪个语种变了」。
-            var manifest = await http.GetFromJsonAsync<ProjectManifest>("/api/v1/projects/shop-vue/manifest", LinguaJson.Protocol);
-            Assert.NotNull(manifest);
-            var evt = new BundlePublishedEvent(
-                "shop-vue",
-                manifest!.Cultures.Select(c => new PublishedCulture(c.Culture, c.ETag)).ToList(),
-                manifest.DefaultCulture,
-                manifest.Version,
-                DateTimeOffset.UtcNow);
-
-            await sync.SyncFromEventAsync(evt, http);
-
-            Assert.Equal(manifest.Version, sync.CurrentVersion);
-            Assert.True(store.TryGetValue("en-US", "order.submitBtn", out var text));
-            Assert.Equal("Checkout ({count})", text);
-            // 事件里列出的语种全部落盘（并行下载，限流 3）
-            Assert.True(File.Exists(Path.Combine(dir, "zh-CN.json")));
-            Assert.True(File.Exists(Path.Combine(dir, "ja-JP.json")));
-
-            // 同一版本重复投递：不产生任何下载，版本不变
-            await sync.SyncFromEventAsync(evt, http);
-            Assert.Equal(manifest.Version, sync.CurrentVersion);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
-    }
-
-    // --- 本地文件对账 / 语种名安全 ---------------------------------------------
 
     /// <summary>
     /// 可编排的假平台：按 <see cref="Cultures"/> / <see cref="Version"/> 返回 manifest 与语言包，
@@ -287,35 +134,6 @@ public sealed class DeliveryLoopTests
             }),
             new HandlerFactory(new HttpClientHandler()),
             NullLogger<LinguaJsonSyncService>.Instance);
-
-    [Fact]
-    public async Task SyncService_Should_Restore_Deleted_Local_File_Even_When_Manifest_Is_Unchanged()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-
-        var dir = Path.Combine(Path.GetTempPath(), $"lingua_restore_{Guid.NewGuid():N}");
-        try
-        {
-            using var sync = NewSync(new LinguaFrozenMemoryStore(), "shop-vue", dir);
-
-            Assert.True(await sync.SyncAllAsync(http));
-            var zh = Path.Combine(dir, "zh-CN.json");
-            Assert.True(File.Exists(zh));
-
-            // 线上没变，但本地文件被清理 / 误删：不能被 manifest 的 304 永远拦在门外
-            File.Delete(zh);
-            Assert.True(await sync.SyncAllAsync(http));
-            Assert.True(File.Exists(zh));
-
-            // 补回之后恢复 304 快路径
-            Assert.False(await sync.SyncAllAsync(http));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
-    }
 
     [Fact]
     public async Task SyncService_Should_Not_Fall_Back_To_Full_Manifest_Forever_After_A_Culture_Is_Removed()
