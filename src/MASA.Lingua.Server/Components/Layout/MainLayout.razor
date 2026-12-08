@@ -9,16 +9,21 @@
 @inject Microsoft.Extensions.Logging.ILogger<MainLayout> Logger
 @inject Microsoft.Extensions.Options.IOptions<MASA.Lingua.AI.LinguaAiOptions> AiOptions
 
-@* 外壳 = Masa.Blazor 标准后台布局：侧栏（品牌 + 导航）+ 48px 顶栏（项目/应用切换 + AI 状态 + 用户）+ 主内容区。
+@* 外壳 = Masa.Blazor 标准后台布局：侧栏（品牌 + 导航）+ 56px 顶栏（项目/应用切换 + AI 状态 + 用户）+ 主内容区。
    观感全部来自 --m-theme-* 通道令牌（应用层零颜色字面量、零组件覆盖）。
    MApp 必须在交互电路内（MainLayout 里），放进 App.razor 会被静态渲染冻结、SetTheme 更新不到 theme class。 *@
 <MApp>
-    @* 布局：侧栏 App Permanent 全高常驻（品牌 + 导航一体），不做展开/收起；
+    @* 布局：侧栏 App 全高（品牌 + 导航一体），≥lg 常驻、<lg 是覆盖式抽屉；
        App bar 不设 ClippedLeft → 自动右移让位给侧栏，只在内容区上方。
-       品牌 logo 在侧栏顶部（MNavigationDrawer PrependContent），顶栏只放操作控件。 *@
-    <MAppBar App Flat Height="48">
-        @* 窄屏（<md）侧栏折叠为覆盖式抽屉，需要显式入口 *@
-        <MAppBarNavIcon Class="d-md-none" OnClick="@((MouseEventArgs e) => ToggleNav())" aria-label="打开导航" />
+       品牌 logo 在侧栏顶部（MNavigationDrawer PrependContent），顶栏只放操作控件。
+
+       顶栏高 56px 而不是 48px：Masa 的 Dense Outlined 文本框最小高度固定 40px（再矮只能覆盖 .m-* 样式，本项目不做），
+       40px 的框放进 48px 的顶栏上下只剩 4px，贴到了窗口边缘；56px 上下各 8px。侧栏品牌行同为 56px，两者共用一条顶线。 *@
+    <MAppBar App Flat Height="56">
+        @* 侧栏折叠成覆盖式抽屉时需要显式入口。断点必须与 Masa 切换抽屉的断点一致：它在 1264px 以下才把侧栏切成抽屉
+           （--is-mobile），也就是 d-lg-none 的断点。曾经写成 d-md-none（960px）：960–1263px 之间侧栏已经收起、
+           汉堡又被藏掉，没有任何入口能打开导航。 *@
+        <MAppBarNavIcon Class="d-lg-none" OnClick="@((MouseEventArgs e) => ToggleNav())" aria-label="打开导航" />
 
         @if (_pmFailed)
         {
@@ -27,20 +32,18 @@
         }
         else
         {
-            @* 项目下拉当前值单独记录（不从应用 Identity 反推）：PM 里同一应用可能挂在多个项目下。
-               两个切换器都是可输入搜索的（SearchSelect）：PM 里的项目 / 应用动辄几十上百个，逐个翻下拉太慢。 *@
-            <SearchSelect TItem="ScopeOption" Items="_projectOptions"
-                          ItemText="o => o.Label" ItemValue="o => o.Value"
-                          Value="@_projectKey" ValueChanged="OnProjectChanged"
-                          NoDataText="没有匹配的项目" Label="项目" Class="lingua-scope-select" />
-            @* 全局共享命名空间不属于任何 PM 项目，没有应用可选 *@
-            @if (CurrentProject is { } current)
-            {
-                <SearchSelect TItem="PmApp" Items="AppsOf(current)"
-                              ItemText="a => a.Name" ItemValue="a => a.Identity"
-                              Value="@Scope.ProjectCode" ValueChanged="OnAppChanged"
-                              NoDataText="没有匹配的应用" Label="应用" Class="lingua-scope-select ml-4" />
-            }
+            @* 项目 / 应用切换器分两处渲染，靠断点二选一显示：
+               ≥md（960px）横排在顶栏里；<md 顶栏放不下两个下拉，只留一个只读的「项目 / 应用」摘要，
+               真正的切换器收进侧栏抽屉（见下方 PrependContent）。同一时刻只有一份可见。 *@
+            <div class="d-none d-md-flex align-center ml-2">
+                @ScopeSwitchers("bar", stacked: false)
+            </div>
+            @* 摘要两行：项目名（小字）在上、应用名在下，各自超长时单独省略；完整名称放 title 与侧栏切换器里 *@
+            var summary = ScopeSummary;
+            <div class="d-md-none ml-1 lingua-scope-summary" title="@($"{summary.Caption} / {summary.Title}")">
+                <div class="text-caption text--secondary text-truncate">@summary.Caption</div>
+                <div class="text-body-2 font-weight-medium text-truncate">@summary.Title</div>
+            </div>
         }
 
         <MSpacer />
@@ -50,13 +53,13 @@
             var perItem = ai.PromptMode == MASA.Lingua.AI.AiPromptMode.Translation;
         }
         @* AI 状态：常态只是一个文字入口（不抢注意力），点开才给说明。
-           手机宽度（<sm）把文字收成纯图标——顶栏放不下时，项目 / 应用选择器会被挤成只剩一个字，比这行文字重要得多；
+           <lg 把文字收成纯图标——顶栏放不下时，项目 / 应用切换器比这行文字重要得多；
            文字收起后靠 aria-label 保留可访问名称（以可见文字「AI · 模型名」开头，满足「标签包含在名称中」）。 *@
         <MMenu OffsetY CloseOnContentClick="false">
             <ActivatorContent>
                 <MButton Text Small aria-label="@($"AI · {ai.ModelId} 翻译说明")" @attributes="@context.Attrs">
-                    <MIcon Small Class="mr-sm-1">mdi-information-outline</MIcon>
-                    <span class="d-none d-sm-inline">AI · @ai.ModelId</span>
+                    <MIcon Small Class="mr-lg-1">mdi-information-outline</MIcon>
+                    <span class="d-none d-lg-inline">AI · @ai.ModelId</span>
                 </MButton>
             </ActivatorContent>
             <ChildContent>
@@ -77,24 +80,33 @@
 
         <AuthorizeView>
             <Authorized>
-                @* 原生表单 POST：退出登录走服务端会话终结，不经 Blazor 交互 *@
-                <form method="post" action="/logout" class="d-flex align-center ml-4">
-                    <span class="text-body-2 mr-2 d-none d-sm-inline" title="当前登录用户">@(context.User.Identity?.Name ?? "已登录")</span>
+                @* 原生表单 POST：退出登录走服务端会话终结，不经 Blazor 交互。
+                   用户名只在 ≥md 显示（窄屏它会把「已登录」挤成两行）；text-no-wrap 保证任何宽度下都是单行。
+                   mr-2：把最右侧的按钮与窗口右缘拉开（按钮自带的内边距之外再留 8px，右缘不再贴边）。 *@
+                <form method="post" action="/logout" class="d-flex align-center ml-4 mr-2">
+                    <span class="text-body-2 mr-2 d-none d-md-inline text-no-wrap" title="当前登录用户">@(context.User.Identity?.Name ?? "已登录")</span>
                     <MButton Type="submit" Text Small>退出</MButton>
                 </form>
             </Authorized>
         </AuthorizeView>
     </MAppBar>
 
-    @* 侧栏：桌面常驻（App 让它与内容区联动），窄屏（<md）由 Masa 自动切成临时覆盖式抽屉。
+    @* 侧栏：桌面常驻（App 让它与内容区联动），窄屏（<lg，1264px 以下）由 Masa 自动切成临时覆盖式抽屉。
        刻意不设 Permanent —— 那个属性会强制任何尺寸下都常驻，手机上会把内容区挤到只剩 150px。 *@
     <MNavigationDrawer App Width="228" Value="@_navOpen" ValueChanged="@(v => _navOpen = v)">
         <PrependContent>
-            @* 品牌：logo + 名称，与侧栏导航一体，顶栏只放操作控件 *@
-            <div class="d-flex align-center px-4 pt-4 pb-2">
+            @* 品牌：logo + 名称，与侧栏导航一体，顶栏只放操作控件。py-3 + 32px 行高 = 56px，与顶栏等高 *@
+            <div class="d-flex align-center px-4 py-3">
                 <img src="favicon.svg" width="24" height="24" alt="" aria-hidden="true" />
                 <span class="ml-2 text-h6">MASA.Lingua</span>
             </div>
+            @* <md 顶栏没有切换器，它们在这里：名称在字段上方、竖排（规范 §8.1）。选了应用就收起抽屉，让用户直接看到换好的页面 *@
+            @if (!_pmFailed)
+            {
+                <div class="d-md-none px-4 pb-3">
+                    @ScopeSwitchers("drawer", stacked: true)
+                </div>
+            }
         </PrependContent>
         <ChildContent>
         <MList Nav Dense>
@@ -236,6 +248,60 @@
 
     private sealed record ScopeOption(string Value, string Label);
 
+    /// <summary>窄屏顶栏里「当前范围」摘要的两行文字：<c>Caption</c> 是小字（项目名），<c>Title</c> 是主行（应用名）。</summary>
+    private (string Caption, string Title) ScopeSummary
+    {
+        get
+        {
+            if (Scope.IsShared)
+            {
+                return ("项目", "全局共享命名空间");
+            }
+
+            var app = CurrentProject?.Apps.FirstOrDefault(a => a.Identity == Scope.ProjectCode);
+            return (CurrentProject?.Name ?? "应用", app?.Name ?? Scope.ProjectCode);
+        }
+    }
+
+    /// <summary>
+    /// 项目 / 应用两个切换器：顶栏里横排（名称在左），窄屏收进侧栏抽屉后竖排（名称在上）。
+    /// <para>
+    /// 名称用外部的 <c>&lt;label for&gt;</c>，不用 MAutocomplete 自带的浮动标签：浮起的标签会探出框顶约 6px，
+    /// 在紧贴窗口上沿的顶栏里被切掉半截（实测标签顶边 y = -2px）；浮动标签也不符合规范（§8.1：标签在字段上方）。
+    /// 顶栏与抽屉各渲染一份，<paramref name="where"/> 拼进 DOM id，保证 <c>for</c> 指向各自的那一个输入框。
+    /// </para>
+    /// <para>
+    /// 项目下拉当前值单独记录（不从应用 Identity 反推）：PM 里同一应用可能挂在多个项目下。
+    /// 两个切换器都是可输入搜索的（SearchSelect）：PM 里的项目 / 应用动辄几十上百个，逐个翻下拉太慢。
+    /// </para>
+    /// </summary>
+    private RenderFragment ScopeSwitchers(string where, bool stacked) => @<text>
+        @{
+            var labelClass = stacked
+                ? "d-block text-caption text--secondary mb-1"
+                : "text-caption text--secondary text-no-wrap mr-2";
+        }
+        <div class="@(stacked ? "mb-3" : "d-flex align-center")">
+            <label for="@($"lingua-project-{where}")" class="@labelClass">项目</label>
+            <SearchSelect TItem="ScopeOption" Items="_projectOptions"
+                          ItemText="o => o.Label" ItemValue="o => o.Value"
+                          Value="@_projectKey" ValueChanged="OnProjectChanged"
+                          NoDataText="没有匹配的项目" Id="@($"lingua-project-{where}")" Class="lingua-scope-select" />
+        </div>
+        @* 全局共享命名空间不属于任何 PM 项目，没有应用可选 *@
+        @if (CurrentProject is { } current)
+        {
+            <div class="@(stacked ? null : "d-flex align-center ml-4")">
+                <label for="@($"lingua-app-{where}")" class="@labelClass">应用</label>
+                <SearchSelect TItem="PmApp" Items="AppsOf(current)"
+                              ItemText="a => a.Name" ItemValue="a => a.Identity"
+                              Value="@Scope.ProjectCode"
+                              ValueChanged="@(v => stacked ? OnDrawerAppChanged(v) : OnAppChanged(v))"
+                              NoDataText="没有匹配的应用" Id="@($"lingua-app-{where}")" Class="lingua-scope-select" />
+            </div>
+        }
+    </text>;
+
     /// <summary>侧栏当前项：路由没有嵌套子路径，精确匹配即可（"" 是词条矩阵首页）。</summary>
     private bool NavActive(string href)
     {
@@ -243,7 +309,7 @@
         return href == "" ? path == "" : path.Equals(href, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>侧栏开合：桌面默认展开（Masa 在 >=md 时会自动保持常驻），窄屏默认收起走覆盖式抽屉。</summary>
+    /// <summary>侧栏开合：桌面默认展开（Masa 在 &gt;=lg 即 1264px 以上时会自动保持常驻），窄屏默认收起走覆盖式抽屉。</summary>
     private bool? _navOpen = true;
 
     private void ToggleNav() => _navOpen = !(_navOpen ?? true);
@@ -369,6 +435,13 @@
         {
             await RefreshLocalStateAsync();
         }
+    }
+
+    /// <summary>窄屏侧栏抽屉里选了应用：切完就把抽屉收起，不然它一直盖着刚换好的页面。</summary>
+    private async Task OnDrawerAppChanged(string value)
+    {
+        _navOpen = false;
+        await OnAppChanged(value);
     }
 
     private void OnScopeChanged() => _ = InvokeAsync(async () =>

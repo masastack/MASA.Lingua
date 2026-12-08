@@ -46,10 +46,12 @@
                     {
                         var c = culture;
                         <MCol Cols="12" Sm="6" Lg="3">
+                            @* 标签只放语种名：带上「标准译法 (en-US)」后在 4 列网格里放不下，被截成「English (United Stat…」。
+                               语种代码和「标准译法」改由占位符承担（标签浮起 / 聚焦时可见）；表格表头里仍是完整写法 *@
                             <MTextField TValue="string" Value="@GetInput(c)" ValueChanged="@(v => SetInput(c, v))"
                                         Dense Outlined HideDetails="true" lang="@c"
-                                        Label="@($"{UiText.Locale(c)} 标准译法 ({c})")"
-                                        Placeholder="@(_doNotTranslate ? "禁止翻译：保持原样" : "标准译法")"
+                                        Label="@UiText.Locale(c)"
+                                        Placeholder="@(_doNotTranslate ? "禁止翻译：保持原样" : $"{c} 标准译法")"
                                         Disabled="@_doNotTranslate" />
                         </MCol>
                     }
@@ -62,8 +64,10 @@
                 @if (!_doNotTranslate)
                 {
                     @* 变体/禁用：长说明合并为区块级一句话（原来每个字段带两行 PersistentHint，行距被挤乱）；
-                       每个语种一格，格内纵向堆「可接受变体 → 禁用译法」，同语种字段归组更易读。 *@
-                    <p class="text-caption text--secondary mt-4 mb-2">
+                       每个语种一格，格内纵向堆「可接受变体 → 禁用译法」，同语种字段归组更易读。
+                       字段之间用 16px 的 lingua-stack、说明下留 mb-3：填了值的字段，浮起的标签会探出框顶约 6px，
+                       上方至少要留 8px——原来的 8px 间距只剩 2px，标签贴在上一个字段的下边框上。 *@
+                    <p class="text-caption text--secondary mt-4 mb-3">
                         变体与禁用均用逗号分隔：出现标准译法或任一变体即算遵循；禁用译法出现即违规（即使同时含标准译法），按词边界精确匹配，复数 / 派生词（如 Dashboards）需单独列出。
                     </p>
                     <MRow>
@@ -71,7 +75,7 @@
                         {
                             var c = culture;
                             <MCol Cols="12" Sm="6" Lg="4">
-                                <div class="lingua-stack-tight">
+                                <div class="lingua-stack">
                                     <MTextField TValue="string" Value="@_variantInputs.GetValueOrDefault(c, "")" ValueChanged="@(v => SetVariantInput(c, v))"
                                                 Dense Outlined HideDetails="true" lang="@c"
                                                 Label="@($"{UiText.Locale(c)} 可接受变体")" Placeholder="如 Work space" />

@@ -22,7 +22,14 @@
     /// </summary>
     [Parameter] public string Value { get; set; } = "";
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>
+    /// 追加的 class。放进工具行时必须带 <c>lingua-search-field</c>：Masa 的 <c>.m-input</c> 是
+    /// <c>flex: 1 1 auto</c>，不带这条它就会吃掉整行的剩余宽度，右边兄弟内容一变长变短它就跟着缩放
+    /// （详见 app-structure.css 里那条规则的说明）。
+    /// </summary>
     [Parameter] public string? Class { get; set; } = "input search";
+
     [Parameter] public string? AriaLabel { get; set; }
     [Parameter] public string? Placeholder { get; set; }
     [Parameter] public int DebounceMs { get; set; } = 250;
