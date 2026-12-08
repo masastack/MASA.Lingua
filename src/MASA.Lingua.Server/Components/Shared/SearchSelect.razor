@@ -21,7 +21,7 @@
 <MAutocomplete @key="_epoch" TItem="TItem" TItemValue="string" TValue="string"
                Items="Items" ItemText="ItemText" ItemValue="ItemValue"
                Value="@Value" ValueChanged="OnValueChanged" OnBlur="OnBlur"
-               NoDataText="@NoDataText" Label="@Label"
+               NoDataText="@NoDataText" Label="@Label" Id="@Id"
                Dense Outlined HideDetails="true" Class="@Class" />
 
 @code {
@@ -40,7 +40,17 @@
     /// <summary>选中了另一项：只会收到非空的新取值。</summary>
     [Parameter] public EventCallback<string> ValueChanged { get; set; }
 
+    /// <summary>
+    /// 浮动在输入框边框上的名称。只在「周围留得出 6px 空位」的地方用（浮起的标签会探出框顶约 6px）；
+    /// 顶栏这种紧贴窗口边缘的地方不要用它，改用 <see cref="Id"/> + 外部 <c>&lt;label for&gt;</c>。
+    /// </summary>
     [Parameter] public string? Label { get; set; }
+
+    /// <summary>
+    /// 输入框的 DOM id。外部可以放一个 <c>&lt;label for="…"&gt;</c> 指向它：名称是实实在在的可见文字、点它能聚焦输入框，
+    /// 也是读屏的可访问名称——不需要 <see cref="Label"/> 那个浮动标签。
+    /// </summary>
+    [Parameter] public string? Id { get; set; }
 
     /// <summary>输入的搜索词没有任何匹配时列表里显示的文案。</summary>
     [Parameter] public string? NoDataText { get; set; }

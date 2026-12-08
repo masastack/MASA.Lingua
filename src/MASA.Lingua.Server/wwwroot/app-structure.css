@@ -18,6 +18,12 @@ code, pre { font-family: ui-monospace, "SF Mono", Consolas, "Courier New", monos
    选择器写成 code.lingua-code（特异度 0-1-2）才稳压组件默认，且不触碰任何 .m-* 选择器。 */
 code.lingua-code { font-size: inherit; }
 
+/* ---------- 页面标题的程序化焦点 ----------
+   Routes.razor 的 <FocusOnNavigate Selector="h1"> 每次导航后把焦点放到页面标题上（读屏用户的落点）。
+   Blazor 为此给 h1 加 tabindex="-1"：它不在 Tab 顺序里、不可交互，浏览器却会在页面刚加载时给它画一圈黑色焦点框——
+   整页最醒目的东西成了一个空框。只对这种「仅供程序化聚焦」的标题去掉轮廓；按钮 / 输入框 / 链接的焦点环原样保留。 */
+h1[tabindex="-1"]:focus { outline: none; }
+
 pre.code {
   margin: 0; max-height: 360px; overflow: auto; padding: 12px 14px;
   border: 1px solid rgba(var(--m-theme-on-surface), var(--m-border-opacity));
@@ -186,6 +192,10 @@ body > .boot-splash:not(:first-child) { display: none; }
 /* 顶栏作用域切换器的宽度上限（Masa 无 max-width 工具类） */
 .lingua-scope-select { max-width: 240px; }
 
+/* 窄屏（<md）顶栏里的「项目 / 应用」摘要：占剩余宽度、放不下时收缩（Masa 无 min-width 工具类）。
+   min-width:0 让 flex 子项可以收到比内容更窄，里面的 text-truncate 才会真的出省略号，而不是把右侧按钮挤出屏幕。 */
+.lingua-scope-summary { flex: 0 1 auto; min-width: 0; }
+
 /* 页头：标题 + 说明在左，操作在右；窄屏自动换行。
    min-width:0 让内部长文本（版本指纹、项目名）可以真正收缩而不是撑破布局。 */
 .lingua-page-head {
@@ -194,9 +204,9 @@ body > .boot-splash:not(:first-child) { display: none; }
 }
 .lingua-page-head > .lingua-page-head-text { min-width: 0; }
 
-/* 纵向堆叠 + 统一间距（flex gap 在 Masa 里没有工具类） */
+/* 纵向堆叠 + 统一间距（flex gap 在 Masa 里没有工具类）。
+   间距不低于 16px：堆叠的是带浮动标签的字段，浮起的标签探出框顶约 6px，上一个字段的下边框之间至少要留 8px。 */
 .lingua-stack { display: flex; flex-direction: column; gap: 16px; }
-.lingua-stack-tight { display: flex; flex-direction: column; gap: 8px; }
 
 /* 工具行：筛选器 / 操作按钮的一行，窄屏自动换行 */
 .lingua-toolbar {
@@ -221,7 +231,21 @@ body > .boot-splash:not(:first-child) { display: none; }
 .lingua-row-actions { gap: 8px; }
 .lingua-scope-note { min-width: 240px; flex-grow: 1; }
 .lingua-filter-ns { max-width: 200px; }
-.lingua-page-size { max-width: 132px; }
+/* 工具行里的搜索框：固定基准宽、不吃剩余空间。
+   Masa 的 .m-input 是 flex: 1 1 auto（见 masa-blazor.min.css），单放一行时没影响，但工具行里它就成了
+   「把右边剩下的宽度全吃掉」的那一项——右边任何一个兄弟内容变长变短，它的宽度都跟着改：
+   切「全部 / 仅待复核」筛到 0 条时，右侧那条「点击译文格直接修改…」提示整段不渲染（Home.razor 的
+   rows.Count > 0 分支），搜索框随之变宽；有未保存改动时提示换成更短的「N 处修改未保存」，它又跟着变窄。
+   紧挨着的命名空间筛选与按钮组因此被推着左右挪位。
+   真实浏览器实测（内容区逐 4px 扫 600–1400px，共 201 档）：158 档宽度下搜索框会随提示区内容变化而变，最大跳变 312px；
+   视口 1440 时它在 331→508px 之间跳，1920 时 380→692px。
+   基准宽 320px：placeholder 在 16px 字体下需要 254px，扣掉放大镜与内边距后仍余 18px（实测文本区 272px）；
+   剩下的宽度交给 .spacer 与右侧按钮，切换筛选不再动它。窄屏仍可收缩（flex-shrink 1），不挤掉别的筛选器。 */
+.lingua-search-field { flex: 0 1 320px; min-width: 200px; }
+/* 每页条数下拉：要放得下最宽的选项「每页 200 条」（实测文字 83px）。MSelect 选中文字最多占选择区的 90%，
+   实测文字可用宽度 ≈ 总宽 × 0.9 − 47px：132px → 72（连 2 位数的「每页 20 条」都被裁 2px）、140px → 79（3 位数仍被裁 4px）、
+   152px → 90，给不同系统字体的数字宽度差异留出约 7px。 */
+.lingua-page-size { max-width: 152px; }
 .lingua-preview-culture { max-width: 160px; }
 /* 横幅 / 表单行里的语种选择器（可搜索的 MAutocomplete 默认会撑满整行）：给个宽度范围，窄屏仍可收缩到整行 */
 .lingua-culture-field { flex: 0 1 320px; min-width: 200px; max-width: 100%; }

@@ -690,6 +690,8 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | 同一属性既写工具类又写白名单 CSS | 后者被 `!important` 压过 | 只留一处 |
 | 写 `w-100` / `gap-4` / `border-sm` | Masa 不存在，静默失效 | 见 §0.4 |
 | `<MButton Variant="Text">` / `AriaLabel=` / `MTextField Immediate=` | 这些**不是** Masa.Blazor 1.x 的参数，Blazor 当成 HTML 属性透传，没有任何报错，样式与行为都不生效 | `Text` / `Outlined`（§11.4）、`aria-label`；`MasaParameterGuardTests` 会拦截 |
+| 把带 `Label=` 的 `Dense Outlined` 字段放在紧贴容器上沿的地方（顶栏、可滚动容器的第一个子元素） | Masa 的 Dense Outlined 字段最小高度固定 40px，浮起的标签还要探出框顶约 6px；上方余量不足时标签被切掉半截或顶出窗口。48px 的顶栏就是这样把「项目 / 应用」顶到了窗口外（实测标签顶边 y = −2px） | 顶栏：56px 高 + 外部 `<label for>` 配 `SearchSelect Id`（见 `MainLayout`）；滚动容器：正文顶部内边距不小于 `pt-2`（见 `SlideOver`，`SlideOverLayoutTests` 守着）；其余位置保证字段上方至少留 8px |
+| 汉堡按钮与侧栏切抽屉的断点不一致 | Masa 在 1264px（`lg`）以下才把 `MNavigationDrawer` 切成覆盖式抽屉；汉堡写成 `d-md-none`（960px）时，960–1263px 之间侧栏已收起、入口却消失，导航整个打不开 | 汉堡用 `d-lg-none`；`MainLayoutScopeSwitcherTests` 守着 |
 
 ---
 
@@ -700,6 +702,8 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | 类 | 存在理由 | 是否含颜色 |
 |---|---|---|
 | `code` / `pre` | 键名、哈希、语种代码的等宽字体（数据标识符，非品牌样式） | 否 |
+| `code.lingua-code` | 嵌在表头 / caption 这类小字里的 `code` 恢复继承字号（Masa 把 `code` 压到 85%，12px 的字会掉到 10.2px，低于可读下限） | 否 |
+| `h1[tabindex="-1"]:focus` | `FocusOnNavigate` 把焦点程序化地放到页面标题上（读屏落点）；这种标题不在 Tab 顺序里，页面刚加载时浏览器却给它画一圈黑框。只去掉它的轮廓，可交互元素的焦点环不动 | 否 |
 | `pre.code` | JSON 预览块：滚动 + 最大高度 + 描边 | 是（token） |
 | `.lingua-matrix td` | 表格单元格垂直居中（`MSimpleTable` 无此属性） | 否 |
 | `.lingua-matrix th.ai-col` / `td.ai-col` | 粘性 AI 列：`position: sticky` + 背景（Masa 无 `position-*`） | 是（token） |
@@ -710,11 +714,13 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `.cell-tools` | 未保存格子的「保存 / 撤销」图标按钮：绝对定位叠在输入框右端、脱离文档流，出现与否都不占位（`.cell.is-dirty .cell-input` 的 `padding-right` 给它让位）。Masa 没有 `position-*` 工具类 | 否 |
 | `.cell-notes` | 校验备注 / 待复核标记在输入框下方的缩进几何。它是矩阵里唯一仍随内容撑高一行的东西（内容，不是交互效果） | 否 |
 | `.boot-splash` / `.ai-spinner` | 电路建立前的静态占位（此时主题变量还没注入） | 是（带功能性回退） |
-| `.lingua-stack` / `.lingua-stack-tight` | flex column + gap（Masa 无 `gap-*`） | 否 |
+| `.lingua-stack` | flex column + 16px gap（Masa 无 `gap-*`）。堆叠的多是带浮动标签的字段，标签探出框顶约 6px，所以间距不能再小 | 否 |
 | `.lingua-toolbar` | flex wrap + 水平/垂直 gap（同上） | 否 |
+| `.lingua-search-field` | 工具行里的搜索框：固定基准宽（`flex: 0 1 320px; min-width: 200px`）。Masa 的 `.m-input` 是 `flex: 1 1 auto`，放进工具行后会吃掉整行剩余宽度——右侧提示区一变长变短（切「仅待复核」筛到 0 条、或有未保存改动时提示换文案），搜索框宽度就跟着变，旁边的筛选器与按钮组被推着挪位。真实浏览器实测 600–1400px 共 201 个宽度里 158 个会跳、最大 312px；`ToolbarSearchFieldCssTests` 守着 | 否 |
 | `.lingua-shell` | 内容栏线：`max-width: 1560px`（Masa 无 sizing 工具类） | 否 |
 | `.lingua-page-head` | 页头两列：标题在左、操作在右，窄屏换行 | 否 |
 | `.lingua-culture-field` | 横幅 / 表单行里的语种选择器宽度范围（`MAutocomplete` 默认撑满整行；Masa 无 `width` / `max-width` 工具类） | 否 |
+| `.lingua-scope-select` / `.lingua-scope-summary` | 顶栏「项目 / 应用」切换器：前者给下拉 `max-width: 240px`；后者是 &lt;md 时顶栏里的只读摘要，`min-width: 0` 让它放不下时收缩并出省略号（Masa 无 `min-width` 工具类），不然会把右侧按钮挤出屏幕 | 否 |
 | `.lingua-bar` | 堆叠完成度条的几何（高度/圆角/裁剪） | 否 |
 | `.lingua-num` | `font-variant-numeric: tabular-nums`（数字对齐） | 否 |
 | `.lingua-drawer` / `-head` / `-body` / `-foot` | 抽屉三段式：头部固定、body 滚动、footer 贴底 | 否 |
@@ -749,6 +755,7 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `.lingua-metrics` / `.lingua-metric` / `.lingua-metric-value` | 语种完成度改成默认折叠的一行摘要（`MChip Small Tonal` 图例），分隔式指标条不再使用 |
 | `.lingua-detail` | 词条列的上下文副行曾「悬停才从 `max-height:0` 展开」，一行 35px → 58px，鼠标一扫过表格就上下抖。现在是常驻的固定高度行（`.ctx-inline`），悬停只换颜色 |
 | `.cell-actions` | 未保存格子的「保存 / 撤销」曾是输入框下面多出的一条按钮栏（一次编辑 +32px 行高）。现在是叠在输入框上的图标按钮（`.cell-tools`） |
+| `.lingua-stack-tight` | 唯一的用处是术语库「可接受变体 / 禁用译法」两个上下叠放的字段，8px 间距放不下浮起的标签（探出约 6px，只剩 2px，贴在上一个字段的下边框上）。并入 `.lingua-stack`（16px） |
 
 ---
 

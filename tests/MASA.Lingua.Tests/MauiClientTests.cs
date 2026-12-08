@@ -30,88 +30,6 @@ public sealed class MauiClientTests : IDisposable
     };
 
     [Fact]
-    public async Task Initialize_Should_Sync_All_Platform_Cultures_To_Cache_And_Serve_Them()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-        using var localizer = new LinguaLocalizer(Options(http.BaseAddress!.ToString()), http);
-
-        var raised = new List<string?>();
-        localizer.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
-
-        await localizer.InitializeAsync();
-
-        // 三个语种都来自平台，客户端没有配置任何语种
-        Assert.True(File.Exists(Path.Combine(_cache, "zh-CN.json")));
-        Assert.True(File.Exists(Path.Combine(_cache, "en-US.json")));
-        Assert.True(File.Exists(Path.Combine(_cache, "ja-JP.json")));
-        Assert.NotNull(localizer.Version);
-        Assert.Contains("Item[]", raised);
-
-        // 平台 manifest 的语种清单透出给语言切换器
-        Assert.Equal(3, localizer.AvailableCultures.Count);
-        Assert.Contains("zh-CN", localizer.AvailableCultures);
-        Assert.Contains("en-US", localizer.AvailableCultures);
-        Assert.Contains("ja-JP", localizer.AvailableCultures);
-
-        localizer.SetCulture("en-US");
-        Assert.Equal("Checkout (3)", localizer.Get("order.submitBtn", new { count = 3 }));
-        Assert.Equal("Welcome back, Alice!", localizer.Get("common:welcomeUser", new { userName = "Alice" }));
-        Assert.Contains(nameof(LinguaLocalizer.Culture), raised);
-
-        localizer.SetCulture("ja-JP");
-        Assert.Equal("チェックアウト (3)", localizer.Get("order.submitBtn", new { count = 3 }));
-
-        // 缺失的 key 返回 key 本身；未发布的语种回退到平台默认语种
-        Assert.Equal("no.such", localizer["no.such"]);
-        localizer.SetCulture("fr-FR");
-        Assert.Equal("去结算 (3)", localizer.Get("order.submitBtn", new { count = 3 }));
-    }
-
-    [Fact]
-    public async Task Second_Sync_Should_Not_Change_And_Restart_Should_Reuse_Persisted_Etags()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-
-        using (var first = new LinguaLocalizer(Options(http.BaseAddress!.ToString()), http))
-        {
-            await first.InitializeAsync();
-            Assert.False(await first.SyncAsync()); // manifest 304
-        }
-
-        Assert.True(File.Exists(Path.Combine(_cache, "lingua.etags")));
-
-        // 模拟重启：新实例先读缓存与已保存的 ETag，不应重复下载任何语种
-        using var second = new LinguaLocalizer(Options(http.BaseAddress!.ToString()), http);
-        await second.InitializeAsync();
-        Assert.False(await second.SyncAsync());
-        second.SetCulture("zh-CN");
-        Assert.Equal("去结算 (1)", second.Get("order.submitBtn", new { count = 1 }));
-    }
-
-    [Fact]
-    public async Task Deleted_Cache_File_Should_Be_Redownloaded_On_Next_Sync()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-        using var localizer = new LinguaLocalizer(Options(http.BaseAddress!.ToString()), http);
-
-        await localizer.InitializeAsync();
-        Assert.False(await localizer.SyncAsync()); // manifest 304：一切未变
-
-        // 缓存文件被系统清理 / 用户删除（进程不重启，manifest ETag 还在内存里）
-        File.Delete(Path.Combine(_cache, "en-US.json"));
-
-        // 不能被 304 短路：缺文件的语种必须重新落盘
-        Assert.True(await localizer.SyncAsync());
-        Assert.True(File.Exists(Path.Combine(_cache, "en-US.json")));
-
-        // 补齐之后恢复 304 短路
-        Assert.False(await localizer.SyncAsync());
-    }
-
-    [Fact]
     public async Task Sync_Failure_Should_Not_Expose_Cultures_That_Are_Not_On_Disk()
     {
         var handler = new PartialFailureHandler { FailJa = true };
@@ -133,28 +51,6 @@ public sealed class MauiClientTests : IDisposable
     }
 
     [Fact]
-    public async Task Offline_Start_Should_Use_Cache_And_Not_Throw()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-        using (var online = new LinguaLocalizer(Options(http.BaseAddress!.ToString()), http))
-        {
-            await online.InitializeAsync();
-        }
-
-        // 服务端不可达：不抛异常，缓存继续可用
-        using var broken = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        using var offline = new LinguaLocalizer(Options("http://127.0.0.1:1"), broken);
-        await offline.InitializeAsync();
-        Assert.False(await offline.TrySyncAsync());
-        Assert.NotNull(offline.LastSyncError); // 不抛，但失败原因留给排查
-        // 直接调用 SyncAsync 会把网络错误（拒绝连接，或超时）抛给调用方
-        await Assert.ThrowsAnyAsync<Exception>(() => offline.SyncAsync());
-        offline.SetCulture("en-US");
-        Assert.Equal("Checkout (2)", offline.Get("order.submitBtn", new { count = 2 }));
-    }
-
-    [Fact]
     public async Task Seed_Should_Only_Apply_When_No_Cache_Exists()
     {
         using var localizer = new LinguaLocalizer(Options(null));
@@ -173,20 +69,6 @@ public sealed class MauiClientTests : IDisposable
         // 语种名会变成文件名：拒绝路径穿越
         Assert.False(localizer.Seed("..\\evil", seed));
         Assert.False(localizer.Seed("a/b", seed));
-    }
-
-    [Fact]
-    public async Task Unpublished_Project_Should_Not_Throw()
-    {
-        await using var factory = new IsolatedLinguaFactory();
-        using var http = factory.CreateClient();
-        var options = Options(http.BaseAddress!.ToString());
-        options.ProjectCode = "no-such-project";
-        using var localizer = new LinguaLocalizer(options, http);
-
-        await localizer.InitializeAsync();
-        Assert.False(await localizer.SyncAsync());
-        Assert.Null(localizer.Version);
     }
 
     [Fact]

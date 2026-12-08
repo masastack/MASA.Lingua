@@ -1,10 +1,13 @@
 using System.Runtime.ExceptionServices;
+using MASA.Lingua.Core.Abstractions;
+using MASA.Lingua.Core.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
-using Masa.Blazor;
 
 // TestRenderer 要直接驱动 Renderer / RenderBatch 才能统计「组件真正重渲染了几次」；不引入 bUnit 就绕不开这些框架内部类型。
 // 抑制范围限定在本文件，BL0006 提示的是「框架未来可能改这些类型」，风险仅在测试内。
@@ -29,10 +32,15 @@ internal sealed class TestRenderer(IServiceProvider services) : Renderer(service
 
     public Task RenderRootAsync(IComponent component)
     {
+        // Masa 组件（MNavigationDrawer / MSelect 等）会读取 ElementReference 的 Context 生成选择器：
+        // 测试渲染器没有浏览器，给一个空上下文让 GetSelector 走通（选择器内容不参与断言）。
+        ElementReferenceContext = new EmptyElementReferenceContext();
         var id = AssignRootComponentId(component);
         _rootComponentId = id;
         return Dispatcher.InvokeAsync(() => RenderRootComponentAsync(id));
     }
+
+    private sealed class EmptyElementReferenceContext : ElementReferenceContext;
 
     /// <summary>
     /// 在当前渲染树里找「带指定属性值的元素」身上某个事件的处理器 id；没有这个元素、或元素上没挂这个事件时返回 null。
@@ -114,6 +122,34 @@ internal sealed record RenderedElement(
 }
 
 /// <summary>
+/// AI 翻译桩：页面加载 / 发布门禁只要求翻译入口「存在」，不参与数据；需要返回结果时再扩展。
+/// </summary>
+internal sealed class StubAiTranslationService : IAiTranslationService
+{
+    public Task<IReadOnlyList<AiTranslationResultItem>> TranslateBatchAsync(
+        string projectCode,
+        string sourceCulture,
+        IReadOnlyList<string> targetCultures,
+        IReadOnlyList<AiTranslationRequestItem> items,
+        IReadOnlyList<GlossaryTerm> glossaryTerms,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<AiTranslationResultItem>>([]);
+}
+
+/// <summary>
+/// IWebHostEnvironment 桩：发布产物目录等路径解析用（ContentRoot 指向调用方给的临时目录，测试结束自行删除）。
+/// </summary>
+internal sealed class TestWebHostEnvironment(string root) : IWebHostEnvironment
+{
+    public string ApplicationName { get; set; } = "MASA.Lingua.Tests";
+    public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+    public string WebRootPath { get; set; } = Path.Combine(root, "wwwroot");
+    public string EnvironmentName { get; set; } = "Test";
+    public string ContentRootPath { get; set; } = root;
+    public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+}
+
+/// <summary>
 /// 组件渲染测试共用的服务容器：Masa.Blazor 组件在渲染 / AfterRender 阶段依赖 MasaBlazor 服务、NavigationManager 与 JS 互操作，
 /// 这里给出最小可用的一套（JS 全部短路成空实现），让 <c>HtmlRenderer</c> / 自建 Renderer 能在没有浏览器的环境里渲染 Masa 组件。
 /// </summary>
@@ -139,6 +175,28 @@ internal static class BlazorTestSupport
         services.AddSingleton<IJSRuntime>(new StubJs(onModuleCall));
         configure?.Invoke(services);
         return services.BuildServiceProvider();
+    }
+
+    /// <summary>
+    /// 在渲染线程上轮询条件：既读页面状态，也给加载的续体让出调度机会。
+    /// 断言的等待都必须走它，不能 <c>Thread.Sleep</c> 后直接读（会漏掉尚未调度完的加载续体）。
+    /// </summary>
+    public static async Task<bool> WaitUntilAsync(
+        Renderer renderer, Func<bool> condition, TimeSpan timeout, TimeSpan? pollInterval = null)
+    {
+        var interval = pollInterval ?? TimeSpan.FromMilliseconds(20);
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await renderer.Dispatcher.InvokeAsync(condition))
+            {
+                return true;
+            }
+
+            await Task.Delay(interval);
+        }
+
+        return await renderer.Dispatcher.InvokeAsync(condition);
     }
 
     private sealed class StubNavigationManager : NavigationManager

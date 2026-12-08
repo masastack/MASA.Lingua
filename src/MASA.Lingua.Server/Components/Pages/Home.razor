@@ -233,7 +233,7 @@ else
                             <span class="text-caption text--secondary d-flex align-center">
                                 版本指纹
                                 <PCopyableText Text="@hash" Class="ml-1">
-                                    <code title="@hash">@hash</code>
+                                    <code class="lingua-code" title="@hash">@hash</code>
                                 </PCopyableText>
                             </span>
                         }
@@ -260,8 +260,11 @@ else
                    取值约定见 NamespaceSelect：空串 = 全部，RootValue = 项目根，其余 = 命名空间编码。 *@
                 <NamespaceSelect Namespaces="CurrentNamespaces" Value="@_selectedNamespaceCode"
                                  ValueChanged="OnNamespaceSelected" Class="lingua-filter-ns" />
-                @* 防抖在组件内完成：键击只重渲染输入框本身，停顿后才通知本页重新筛选（否则每个键击都整页重渲染两次） *@
+                @* 防抖在组件内完成：键击只重渲染输入框本身，停顿后才通知本页重新筛选（否则每个键击都整页重渲染两次）。
+                   Class 必须带 .lingua-search-field：Masa 的 .m-input 是 flex: 1 1 auto，不带它就吃掉整行剩余宽度，
+                   切「全部 / 仅待复核」时右边提示区一变，这个框的宽度跟着跳（见 app-structure.css）。 *@
                 <SearchBox Value="@_searchKeyword" ValueChanged="OnSearchChanged"
+                           Class="input search lingua-search-field"
                            AriaLabel="搜索 Key、文案、上下文"
                            Placeholder="搜索 Key、文案或上下文，如 {days}" />
                 <MButtonGroup Dense aria-label="状态筛选">

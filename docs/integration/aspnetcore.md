@@ -376,8 +376,7 @@ builder.Services.AddLinguaForMasaBlazor(o => ...);
 - 在平台导入并发布一条译文后，几秒内业务端拿到新版本（SSE 触发）；
 - 请求不存在的 key：`ResourceNotFound == true`，开发环境下会触发缺失上报。
 
-仓内另有针对性测试：`MasaI18nBridgeTests`（桥接取词 / 热更新 / 根命名空间平铺 key / 本地兜底）、
-`LinguaDefaultCultureProviderTests`（平台默认语种的请求时覆盖）、`LinguaDiagnosticsTests`（状态端点字段）、
-`ReporterWriteKeyTests`（写密钥头与缺密钥时不发请求）、`ProjectCultureSettingsTests`（平台语种覆盖协商列表）。
+仓内另有针对性测试：`LinguaDefaultCultureProviderTests`（平台默认语种的请求时覆盖）、
+`LinguaDiagnosticsTests`（状态端点字段）、`ReporterWriteKeyTests`（写密钥头与缺密钥时不发请求）。
 
 **没有验证**：反向代理 / 多实例部署（站点强制单实例，SSE 广播与发布缓存都是进程内状态）。

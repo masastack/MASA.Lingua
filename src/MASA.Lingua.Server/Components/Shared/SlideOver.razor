@@ -24,7 +24,9 @@
         </div>
         <MDivider Class="my-3 lingua-drawer-head" />
 
-        <div class="px-4 pb-4 flex-grow-1 lingua-drawer-body">
+        @* 正文自己是滚动容器（overflow-y:auto，会连带裁掉越出上沿的内容）：第一个字段的浮动标签会探出框顶约 6px，
+           顶部没有内边距就被切掉半截（发布策略抽屉里「发布文件包含的译文」真实出现过）。pt-3 = 12px 给它留足位置 *@
+        <div class="px-4 pt-3 pb-4 flex-grow-1 lingua-drawer-body">
             @ChildContent
         </div>
 
