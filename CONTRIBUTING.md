@@ -64,4 +64,4 @@ Constraint worth knowing before you touch [MASA.Lingua.Core](src/MASA.Lingua.Cor
 2. Update [CHANGELOG.md](CHANGELOG.md).
 3. Tag the commit with the bare semver (e.g. `1.3.1`, no `v` prefix) and publish a GitHub Release.
 4. `package_push_nuget.org.yml` packs all packages and pushes them to nuget.org via NuGet OIDC login.
-5. Site deployment stays on GitLab: pushes to `main` are mirrored by `mirror-gitlab.yml` and deployed by `.gitlab-ci.yml`.
+5. Site deployment stays on GitLab — see [CI/CD topology](docs/deployment.md#cicd-topology).

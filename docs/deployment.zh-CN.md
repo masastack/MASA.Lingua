@@ -15,6 +15,8 @@ Lingua 服务端的生产部署清单。客户端 SDK 的部署见[接入指南]
 | 管理后台认证 | SSO 强制登录 | `Auth:ClientId` + DCC（`DCC` 段，MasaStackConfig 自动解析 SSO 域名），任一缺失即启动失败；`Auth:Authority` 仅限测试/离线调试覆盖 |
 | HTTPS | 管理后台必须 | 在 ingress 终止 TLS + `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` |
 
+凭据不入仓库：仓库内各 appsettings 的数据库连接串与 DCC Redis 密码一律留空，部署时用环境变量注入（`Lingua__Database__ConnectionString`、`DCC__RedisOptions__Password`），本地开发用 `dotnet user-secrets` 提供。
+
 ## 容器镜像
 
 [Dockerfile](../src/MASA.Lingua.Server/Dockerfile) 面向生产：
@@ -31,6 +33,7 @@ Lingua 服务端的生产部署清单。客户端 SDK 的部署见[接入指南]
 
 - 支持 `readOnlyRootFilesystem: true`：把上述路径挂成卷/`emptyDir`（K8s 用 `fsGroup` 处理卷属主）。
 - 端口：**8080**（HTTP）与 8081（HTTPS），来自 `ASPNETCORE_HTTP_PORTS` / `ASPNETCORE_HTTPS_PORTS`。
+- 上述路径分别由 `Lingua:BundleDirectory`、`DataProtection:KeysDirectory`（镜像内置 `/data/dataprotection`）、`Lingua:LogsDirectory`（镜像内置 `/data/logs`）配置。DataProtection 目录不可写时启动期 fail fast；卷内旧运行 UID 遗留的不可读密钥文件会被自动跳过并告警（`chown 1000:1000` 或删除即可），不影响登录。
 
 ## HTTPS 与转发头
 
@@ -90,4 +93,4 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 ## CI/CD 拓扑
 
 - **GitHub** 是源仓库：PR CI（`pr_run_test_ci.yml`）、GitHub Release 触发 NuGet 发布（`package_push_nuget.org.yml`）。
-- **GitLab** 接收镜像（`mirror-gitlab.yml`）并执行部署流水线（`.gitlab-ci.yml`）：镜像构建 → `push-sec` → `push-prd`，走 MASA Stack 的 ArgoCD 模板。
+- **GitLab** 只接收 `main` 的镜像（`mirror-gitlab.yml`，由 `main` 的推送触发、即 PR 合并后触发一次，普通分支推送不同步）并执行部署流水线（`.gitlab-ci.yml`）：镜像构建 → `push-sec` → `push-prd`，走 MASA Stack 的 ArgoCD 模板。

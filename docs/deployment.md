@@ -15,6 +15,8 @@ Production checklist for deploying the Lingua server. Client SDK deployment is c
 | Admin auth | SSO login (mandatory) | `Auth:ClientId` + DCC (`DCC` section; MasaStackConfig resolves the SSO domain); startup fails otherwise. `Auth:Authority` overrides for tests/offline debugging only |
 | HTTPS | required for the admin UI | terminate TLS at your ingress + `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` |
 
+Secrets are never committed: the repo's appsettings leave the database connection string and the DCC Redis password empty. Inject them at deploy time via environment variables (`Lingua__Database__ConnectionString`, `DCC__RedisOptions__Password`); local development uses `dotnet user-secrets`.
+
 ## Container image
 
 The [Dockerfile](../src/MASA.Lingua.Server/Dockerfile) is production-oriented:
@@ -31,6 +33,7 @@ The [Dockerfile](../src/MASA.Lingua.Server/Dockerfile) is production-oriented:
 
 - `readOnlyRootFilesystem: true` is supported: mount the paths above as volumes/`emptyDir` (K8s: `fsGroup` helps with volume ownership).
 - Ports: **8080** (HTTP) and 8081 (HTTPS), from `ASPNETCORE_HTTP_PORTS` / `ASPNETCORE_HTTPS_PORTS`.
+- The paths are configured by `Lingua:BundleDirectory`, `DataProtection:KeysDirectory` (`/data/dataprotection` in the image) and `Lingua:LogsDirectory` (`/data/logs`). An unwritable DataProtection directory fails startup fast; unreadable key files left behind by a previous runtime UID are skipped with a warning (`chown 1000:1000` or delete them) and do not block login.
 
 ## HTTPS and forwarded headers
 
@@ -90,4 +93,4 @@ The admin UI's "AI fill" / "AI re-translate" actions call an OpenAI-compatible C
 ## CI/CD topology
 
 - **GitHub** hosts the source of truth: PR CI (`pr_run_test_ci.yml`), NuGet publishing on GitHub Release (`package_push_nuget.org.yml`).
-- **GitLab** receives a mirror (`mirror-gitlab.yml`) and runs the deployment pipeline (`.gitlab-ci.yml`): image build → `push-sec` → `push-prd` via the MASA Stack ArgoCD templates.
+- **GitLab** receives a mirror of `main` only (`mirror-gitlab.yml`, triggered by pushes to `main` such as merged PRs; feature-branch pushes are not synced) and runs the deployment pipeline (`.gitlab-ci.yml`): image build → `push-sec` → `push-prd` via the MASA Stack ArgoCD templates.

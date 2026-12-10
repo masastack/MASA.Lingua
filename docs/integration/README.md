@@ -55,19 +55,9 @@
 > 种子只对**空库**生效。之前版本播过种、且把词条放在 `errors` 命名空间下的库，需要删掉这两个项目后重建
 > （`DELETE /api/v1/projects/{项目}` 删除、`POST …/{项目}` 重建；或走「导入 JSON」并把 `defaultNs` 留空、手工清理旧词条），不会自动迁移。
 
-## 服务端版本要求（部署方）
+## 服务端要求（部署方）
 
-| 项 | 要求 | 说明 |
-|---|---|---|
-| 运行时 | **.NET 10** | `MASA.Lingua.Server` 及服务端依赖闭包（Storage / AI / Migrations）单目标 net10 |
-| 客户端 SDK | **.NET 8 或 .NET 10** | `MASA.Lingua.Core` + 5 个 `SDK.*` 包（Core / Abstractions / AspNetCore / MasaI18n / MasaBlazor / Maui，共 6 个）均为 `net8.0;net10.0` 双目标，引用方按自身 TFM 自动选资产 |
-| 数据库 | **PostgreSQL（唯一支持）** | 已移除 SQLite；连接串只认 `Lingua:Database:ConnectionString`（或 `ConnectionStrings:LinguaDb`）。凭据不入仓库：仓库内各 appsettings 的数据库连接串 / DCC Redis 密码一律留空，部署时通过环境变量 `Lingua__Database__ConnectionString`（Redis 用 `DCC__RedisOptions__Password`）注入，本地开发用 `dotnet user-secrets` 提供 |
-| 副本数 | **单实例** | 发布缓存、manifest 统计与 SSE 广播都是**进程内状态**，站点不做跨实例校验：多副本部署会静默出错——A 实例发布后，B 实例继续吐旧 bundle，且 B 上的 SSE 客户端永远收不到发布事件。如需横向扩展，必须先把发布缓存与事件广播外置到共享存储（如 Redis），再放开副本数 |
-| 发布产物目录 | `Lingua:BundleDirectory`（默认 `{ContentRoot}/App_Data/i18n`） | 只用于重启恢复与磁盘一致性校准，**不对公网暴露**（`/i18n/*` 永远走分发端点）。官方镜像以非 root（UID 1000，appuser，对齐 specdoc 的挂卷属主约定）运行，并已内置 `Lingua__BundleDirectory=/data/i18n`（权限 1777，任意运行 UID 可写，覆盖 `runAsUser` 的场景）；若把它挂成卷或覆盖此变量，请保证目录对实际运行用户可写（K8s 可用 `fsGroup`）；`readOnlyRootFilesystem` 下需把该路径挂成 `emptyDir`/卷。该目录可丢弃，容器重建后会从数据库发布快照补回 |
-| 崩溃取证目录 | `Lingua:LogsDirectory`（镜像内置 `/data/logs`）；dump 目录镜像内置 `/data/dumps` | 文件日志与崩溃记录（crash.log）落日志目录；未处理异常的 minidump 落 dump 目录（`DOTNET_DbgMiniDump*`）。都随 `/data` 挂卷跨重启留存 |
-| 管理后台认证 | **SSO 强制登录** | `Auth:ClientId` + DCC（`DCC` 段，MasaStackConfig 自动解析 SSO 域名），任一缺失即启动失败；仅测试/离线调试可用 `Auth:Authority` 覆盖 |
-| DataProtection 密钥目录 | `DataProtection:KeysDirectory`（镜像内置 `/data/dataprotection`） | 认证 cookie 与 OIDC 状态由此加密；部署须把该路径挂载为卷，不挂则容器重建后全员登出（`docker restart` 不受影响）；目录不可写时启动期 fail fast；卷内旧运行 UID 遗留的不可读密钥文件会被自动跳过并告警（`chown 1000:1000` 或删除即可），不影响登录 |
-| HTTPS（必须） | 反代/ingress 终止 TLS + 环境变量 `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` | 管理后台 OIDC 登录的 correlation/nonce cookie 带 `Secure` 标记，纯 HTTP 下浏览器拒收、**登录无法完成**；开关让应用采纳 ingress 的 `X-Forwarded-Proto`（否则 `redirect_uri` 被拼成 `http://…`，SSO 把浏览器引回 http 后 cookie 不随行）。80→443 跳转由 ingress 在边缘完成（ingress-nginx 默认 `ssl-redirect`）；容器内发现不了 https 端口时应用层跳转不生效，需要兜底就设 `ASPNETCORE_HTTPS_PORT=443` |
+服务端部署要求（.NET 10、PostgreSQL、单实例、镜像挂卷、HTTPS、密钥注入）以 [部署文档](../deployment.zh-CN.md) 为唯一源头，此处不再重复。客户端 SDK 本身支持 **.NET 8 或 .NET 10**：`MASA.Lingua.Core` 与各 `SDK.*` 包均为 `net8.0;net10.0` 双目标，引用方按自身 TFM 自动选资产。
 
 ## 先搞清楚三件事
 

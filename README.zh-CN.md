@@ -108,9 +108,7 @@ builder.Services.AddLinguaLocalization(options =>
 
 ## 部署要点
 
-- **运行时**：服务端 .NET 10；数据库仅 PostgreSQL；**单实例**（发布缓存与 SSE 广播是进程内状态——横向扩展前必须先外置）。
-- 管理后台**必须 HTTPS**（OIDC Cookie 带 `Secure` 标记）；在 ingress 终止 TLS 并设置 `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`。
-- 机器读端点匿名且 CORS 全开——请部署在受控网段；写端点与管理后台是独立的访问控制。详见 [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md)。
+服务端为 .NET 10 + PostgreSQL、**单实例**运行，管理后台必须 HTTPS——要求、挂卷与访问模型见 [部署清单](docs/deployment.zh-CN.md)。
 
 ## 文档
 

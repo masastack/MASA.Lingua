@@ -90,7 +90,7 @@ flowchart LR
 | `POST /api/v1/projects/{project}/import-json` | 草稿导入（`publish=true` 时立即发布）；上限 10MB。导入顺序不影响结果（先导非默认语种、后补默认语种，已导入的译文不会被标成「待复核」）。可选 `defaultCulture` 只在项目还没有词条时生效（否则 `409`，不写入任何数据）。 |
 | `POST /api/v1/telemetry/missing-keys` | 缺词上报；需项目写密钥（`X-Lingua-Key`）；仅服务端 SDK。 |
 
-**访问策略**：读端点永远匿名。写类端点（创建 / 删除项目、`import-json`、`export-zip`）默认匿名——预期部署在受控网段内。作为纵深防御，可配置 `Lingua:Distribution:WriteApiKey`（用足够长的随机串，经环境变量注入，不要提交进仓库）：配置后这四个端点必须携带匹配的 `X-Lingua-Key` 请求头（缺失 `401`、不匹配 `403`）。这把共享密钥与缺词上报用的「项目写密钥」是两回事。管理后台的「下载全语种 ZIP」不受影响——它走受 SSO 保护的 `GET /admin/projects/{project}/export-zip`。项目编码（PM Identity）同时是发布产物的目录名，因此只允许 ASCII 字母、数字、`-`、`_`（1–64 位），其余一律 `400`。
+**访问策略**：读端点匿名，写端点与管理后台独立控制——见[部署](deployment.zh-CN.md#访问模型)与[接入指南](integration/README.md)（含可选的 `WriteApiKey` 门禁与项目编码规则）。
 
 **SSE 只承载「变了」的信号，不承载内容**：载荷含项目编码、各语种 ETag 与 `versionHash`；内容永远由客户端自己拉取。因此事件丢失、重复、乱序只影响延迟、不影响正确性——.NET SDK 另有空闲间隔对账兜底。
 
@@ -106,4 +106,4 @@ flowchart LR
 
 ## 单实例约束
 
-发布缓存、manifest 统计与 SSE 广播都是**进程内状态**。多副本部署会静默出错：A 实例发布后，B 实例继续吐旧 bundle，且 B 上的 SSE 客户端永远收不到发布事件。横向扩展前必须先把发布缓存与事件广播外置（如 Redis）。
+发布缓存、manifest 统计与 SSE 广播都是**进程内状态**，因此只能**单实例**运行——多副本会静默吐旧 bundle 并丢失 SSE 事件，横向扩展前必须先把这些状态外置（见[部署](deployment.zh-CN.md#要求)）。

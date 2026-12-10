@@ -64,4 +64,4 @@ tests/MASA.Lingua.Tests/          # xunit；服务端测试跑在真实 PostgreS
 2. 更新 [CHANGELOG.md](CHANGELOG.md)。
 3. 以裸 semver 打 tag（如 `1.3.1`，不带 `v` 前缀）并发布 GitHub Release。
 4. `package_push_nuget.org.yml` 会打包全部包并经 NuGet OIDC 登录推送到 nuget.org。
-5. 站点部署仍在 GitLab：`main` 的推送由 `mirror-gitlab.yml` 镜像，再由 `.gitlab-ci.yml` 部署。
+5. 站点部署仍在 GitLab——见 [CI/CD 拓扑](docs/deployment.zh-CN.md#cicd-拓扑)。

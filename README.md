@@ -108,9 +108,7 @@ Per-client guides live in [docs/integration](docs/integration/README.md).
 
 ## Deployment notes
 
-- **Runtime:** .NET 10 for the server; PostgreSQL only; **single instance** (publish cache and SSE broadcast are in-process state — scaling out requires externalizing them first).
-- **HTTPS required** for the admin UI (OIDC cookies are `Secure`); terminate TLS at your ingress and set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`.
-- Machine-facing read endpoints are anonymous and CORS-open — deploy on a trusted network; write endpoints and the admin UI have separate controls. Details: [docs/deployment.md](docs/deployment.md).
+The server runs on .NET 10 + PostgreSQL as a **single instance** and requires HTTPS for the admin UI — see the [deployment checklist](docs/deployment.md) for requirements, volumes, and the access model.
 
 ## Documentation
 

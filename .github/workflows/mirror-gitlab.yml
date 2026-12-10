@@ -1,11 +1,17 @@
 name: Mirror to GitLab
 # Site deployment stays on the internal GitLab: this workflow mirrors the GitHub
-# repository there after every push, and the GitLab CI (.gitlab-ci.yml) builds
-# and deploys the lingua-service image.
+# repository there, and the GitLab CI (.gitlab-ci.yml) builds and deploys the
+# lingua-service image.
+#
+# Only `main` is mirrored. A push to `main` is what a merged PR produces, so
+# each merge syncs GitLab exactly once; pushes to feature branches, branch
+# creation/deletion and other refs do not sync. `workflow_dispatch` remains
+# available for a manual re-sync, and is pinned to `main` below so it can
+# never mirror a feature branch either.
 on:
   push:
-  delete:
-  create:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -14,10 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
       - uses: yesolutions/mirror-action@master
         with:
           REMOTE: '${{ secrets.GITLAB_ADDER }}/cicd/masa.lingua.git'
           GIT_USERNAME: ${{ secrets.GIT_USERNAME }}
           GIT_PASSWORD: ${{ secrets.GIT_PASSWORD }}
+          GIT_REF: 'refs/heads/main'
           PUSH_ALL_REFS: "false"

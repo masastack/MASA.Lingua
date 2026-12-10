@@ -24,10 +24,4 @@ We aim to acknowledge reports within 5 business days and will keep you informed 
 
 ## Security model notes
 
-For deployment planning, be aware of the platform's documented access model (details in [docs/deployment.md](docs/deployment.md)):
-
-- Machine-facing **read** endpoints (published bundles, manifest, glossary) are anonymous and CORS-open by design — the server is intended for trusted networks, not for exposing the admin surface publicly.
-- **Write** endpoints (project create/delete, import) are separate; the missing-key telemetry endpoint requires a project write key.
-- The admin UI requires SSO (OIDC) login and must be served over HTTPS.
-
-These are documented design decisions, not vulnerabilities; reports about them should go through regular issues first.
+The platform's documented access model (anonymous read endpoints, separately controlled write endpoints, SSO-only admin UI — see [docs/deployment.md](docs/deployment.md#access-model)) is a design decision for trusted networks, not a vulnerability; reports about it should go through regular issues first.

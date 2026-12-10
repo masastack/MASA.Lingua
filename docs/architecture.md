@@ -90,7 +90,7 @@ Key properties:
 | `POST /api/v1/projects/{project}/import-json` | Draft import (or immediate publish with `publish=true`); 10 MB cap. Import order does not matter (a non-default culture imported first is not marked "needs review" when the default culture arrives later). Optional `defaultCulture` is only honoured while the project has no entries (`409`, nothing written, otherwise). |
 | `POST /api/v1/telemetry/missing-keys` | Missing-key telemetry; requires the project write key (`X-Lingua-Key`); server-side SDKs only. |
 
-**Access policy**: read endpoints are always anonymous. The write-style endpoints (project create / delete, `import-json`, `export-zip`) are anonymous by default — the intended deployment is a controlled network segment. As defence in depth, set `Lingua:Distribution:WriteApiKey` (use a long random value, inject it by environment variable, never commit it): those four endpoints then require a matching `X-Lingua-Key` header (`401` when missing, `403` when wrong). This shared key is separate from the per-project write key used by telemetry. The admin UI's "download all cultures" button is not affected — it uses the SSO-protected `GET /admin/projects/{project}/export-zip`. Project codes (the PM identity) double as the publish directory name, so they are restricted to ASCII letters, digits, `-` and `_` (1–64 characters) and anything else is rejected with `400`.
+**Access policy**: read endpoints are anonymous; write endpoints and the admin UI are controlled separately — see [deployment](deployment.md#access-model) and the [integration guide](integration/README.md) for the optional `WriteApiKey` gate and project-code rules.
 
 **SSE carries only "changed" signals, never content**: payloads contain project code, per-culture ETags and `versionHash`; clients always fetch content themselves. Losing, duplicating or reordering events therefore only affects latency, never correctness — and the .NET SDK additionally reconciles on an idle interval.
 
@@ -106,4 +106,4 @@ Imports are recorded as "reviewed" with flagged issues; the publish gate is the 
 
 ## Single-instance constraint
 
-The publish cache, manifest statistics and SSE broadcast are **in-process state**. Deploying multiple replicas silently misbehaves: instance A publishes, instance B keeps serving stale bundles, and SSE clients on B never receive the event. Horizontal scaling requires first externalizing the publish cache and event broadcast (e.g. to Redis).
+The publish cache, manifest statistics and SSE broadcast are **in-process state**, so only a **single instance** may run — multi-replica deployments silently serve stale bundles and lose SSE events until that state is externalized (see [deployment](deployment.md#requirements)).
