@@ -1,0 +1,120 @@
+name: AI fix for Dependabot PRs
+# Semi-automatic repair of breaking dependency updates.
+#
+# How it works: when a Dependabot PR (monthly grouped PR) goes red in CI, a
+# maintainer comments `/ai-fix` on that PR. An AI agent then reads the CI
+# failure, adapts the code to the upgraded dependencies, re-runs the build /
+# tests locally, and pushes the fix as a commit on the same PR branch.
+# It never merges, approves or closes the PR — a human always reviews.
+#
+# Prerequisites (one-time, repository admin):
+#   1. Install the Claude GitHub App: https://github.com/apps/claude
+#   2. Add ONE of these repository secrets (Settings -> Secrets -> Actions):
+#        ANTHROPIC_API_KEY        (Anthropic API key), or
+#        CLAUDE_CODE_OAUTH_TOKEN  (from `claude setup-token`; then replace the
+#                                  `anthropic_api_key:` line below with
+#                                  `claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`)
+# Until then this workflow will fail at the AI step with an auth error.
+#
+# Trigger rules (hard gates, enforced below, not just by prompt):
+#   - comment must START with `/ai-fix` on a pull request (not an issue)
+#   - commenter must be OWNER / MEMBER / COLLABORATOR of the repository
+#   - the PR must be authored by Dependabot and live on a `dependabot/` branch
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+  id-token: write
+
+concurrency:
+  group: ai-fix-pr-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  ai-fix:
+    if: |
+      github.event.issue.pull_request != null &&
+      startsWith(github.event.comment.body, '/ai-fix') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify this is an open Dependabot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          author="$(gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" --jq '.user.login')"
+          head_ref="$(gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" --jq '.head.ref')"
+          state="$(gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" --jq '.state')"
+          echo "PR author=$author head=$head_ref state=$state"
+          if [ "$state" != "open" ]; then echo "::error::PR is not open"; exit 1; fi
+          case "$author" in
+            "dependabot[bot]"|"app/dependabot") ;;
+            *) echo "::error::Only Dependabot PRs are eligible (author: $author)"; exit 1 ;;
+          esac
+          case "$head_ref" in
+            dependabot/*) ;;
+            *) echo "::error::Only dependabot/* branches are eligible (head: $head_ref)"; exit 1 ;;
+          esac
+
+      - name: Setup .NET (pinned by global.json)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.x
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          track_progress: true
+          additional_permissions: |
+            actions: read
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.issue.number }}
+
+            This is a Dependabot dependency-update pull request whose CI failed,
+            most likely because an upgraded package contains breaking changes.
+            A maintainer has explicitly requested this run by commenting `/ai-fix`.
+
+            Your task:
+            1. Inspect the failing CI checks for this PR (job logs of the
+               "PR_Run_Test_CI" workflow) and identify the actual failure:
+               compile errors, test failures, or both.
+            2. Reproduce the failure locally on this PR branch
+               (`dotnet build -c Release`, `dotnet test -c Release --no-build`,
+               and/or `npm test` in packages/lingua-vue if JS dependencies changed).
+            3. Adapt the application code to the upgraded dependencies so the
+               build and tests pass, with the smallest change that is correct.
+            4. Re-run the same build/test commands to verify, then commit and
+               push the fix to THIS pull request's branch, and leave a PR
+               comment summarising: root cause, files changed, and what you ran
+               to verify.
+
+            Hard rules — violating any of them is worse than not fixing at all:
+            - NEVER make CI green by cheating: do not delete, skip, or weaken
+              tests or assertions; do not silence errors with blanket
+              suppressions. (Adapting test code to a new test-framework API is
+              allowed; reducing what it verifies is not.)
+            - NEVER change package versions: do not revert, downgrade, pin, or
+              exclude the dependencies this PR is updating, and do not edit
+              .github/dependabot.yml. If the only "fix" is a downgrade, stop
+              and say so in a comment instead.
+            - NEVER merge, approve, or close this PR, and never push to any
+              branch other than this PR's own branch.
+            - If the build/tests still fail after your best correct fix, do
+              NOT push a partial fix; comment with the remaining failure and
+              your analysis instead.
+          claude_args: |
+            --max-turns 30
+            --allowedTools Bash,Edit,Read,Write,Glob,Grep
