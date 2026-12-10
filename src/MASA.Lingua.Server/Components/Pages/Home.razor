@@ -265,8 +265,8 @@ else
                    切「全部 / 仅待复核」时右边提示区一变，这个框的宽度跟着跳（见 app-structure.css）。 *@
                 <SearchBox Value="@_searchKeyword" ValueChanged="OnSearchChanged"
                            Class="input search lingua-search-field"
-                           AriaLabel="搜索 Key、文案、上下文"
-                           Placeholder="搜索 Key、文案或上下文，如 {days}" />
+                           AriaLabel="搜索 Key、任意语种文案、上下文"
+                           Placeholder="搜索 Key、任意语种文案或上下文" />
                 <MButtonGroup Dense aria-label="状态筛选">
                     <MButton Color="primary" Outlined="@_onlyNeedsReview" OnClick="@(() => SetNeedsReviewFilter(false))">全部</MButton>
                     <MButton Color="primary" Outlined="@(!_onlyNeedsReview)" OnClick="@(() => SetNeedsReviewFilter(true))">仅待复核</MButton>

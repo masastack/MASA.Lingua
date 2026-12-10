@@ -17,6 +17,7 @@ public sealed class EntryTextRulesTests
         string source = "源文案",
         string? namespaceCode = "order",
         int? maxLength = null,
+        string? context = null,
         params (string Culture, string Text, TranslationStatus Status)[] translations)
     {
         var entry = new TranslationEntry
@@ -24,6 +25,7 @@ public sealed class EntryTextRulesTests
             Key = key,
             SourceText = source,
             MaxLength = maxLength,
+            Context = context,
             Namespace = namespaceCode is null ? null : new TranslationNamespace { Code = namespaceCode }
         };
         foreach (var (culture, text, status) in translations)
@@ -187,6 +189,53 @@ public sealed class EntryTextRulesTests
         var none = EntryMatrix.ApprovedCultures(entry, ["ja-JP", "ko-KR"]);
         Assert.Empty(none);
         Assert.Contains("不再确认", EntryMatrix.OverwriteTitle(none));
+    }
+
+    // ---------------------------------------------------------------------
+    // EntryMatrix.MatchesSearch：矩阵搜索（MASA-972）
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void MatchesSearch_Finds_Translations_In_Every_Culture_When_Source_Is_English()
+    {
+        // 单内场景：源文案是英文，中文只是译文——只查 SourceText 时搜「已配网」永远 0 条
+        var entry = Entry(
+            "WaitingConnected",
+            "Network connected",
+            namespaceCode: "DeviceDetail",
+            context: "设备详情页状态",
+            translations:
+            [
+                ("zh-CN", "已配网，可以正常上网", TranslationStatus.Approved),
+                ("ja-JP", "ネットワーク接続済み", TranslationStatus.Approved),
+                ("ru-RU", "Сеть подключена", TranslationStatus.Approved),
+            ]);
+
+        Assert.True(EntryMatrix.MatchesSearch(entry, "已配网")); // 中文译文片段
+        Assert.True(EntryMatrix.MatchesSearch(entry, "接続済み")); // 日文译文
+        Assert.True(EntryMatrix.MatchesSearch(entry, "подключена")); // 俄文译文（大小写不敏感）
+        Assert.True(EntryMatrix.MatchesSearch(entry, "network CONNECTED")); // 英文源文案
+        Assert.True(EntryMatrix.MatchesSearch(entry, "waitingconnected")); // 裸 Key
+        Assert.True(EntryMatrix.MatchesSearch(entry, "DeviceDetail.Waiting")); // 命名空间全 Key 片段
+        Assert.True(EntryMatrix.MatchesSearch(entry, "devicedetail.waitingconnected")); // 全 Key 大小写不敏感
+        Assert.True(EntryMatrix.MatchesSearch(entry, "详情页状态")); // 上下文（原有口径回归）
+    }
+
+    [Fact]
+    public void MatchesSearch_Blank_Keyword_Matches_And_Unknown_Text_Does_Not()
+    {
+        var entry = Entry(
+            "Cold",
+            "Cold Tank",
+            namespaceCode: "DeviceDetail",
+            translations: [("zh-CN", "冷罐", TranslationStatus.Approved)]);
+
+        Assert.True(EntryMatrix.MatchesSearch(entry, null));
+        Assert.True(EntryMatrix.MatchesSearch(entry, ""));
+        Assert.True(EntryMatrix.MatchesSearch(entry, "   "));
+        Assert.True(EntryMatrix.MatchesSearch(entry, "冷罐"));
+        Assert.False(EntryMatrix.MatchesSearch(entry, "热罐"));
+        Assert.False(EntryMatrix.MatchesSearch(entry, "DeviceDetail.Hot"));
     }
 
     [Fact]

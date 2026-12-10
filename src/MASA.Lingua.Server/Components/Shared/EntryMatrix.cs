@@ -55,4 +55,25 @@ internal static class EntryMatrix
     /// <summary>词条展示名：项目根（空命名空间）的词条不显示前缀，其余为「命名空间.Key」。</summary>
     public static string DisplayKey(TranslationEntry entry) =>
         string.IsNullOrEmpty(entry.NamespaceCode) ? entry.Key : $"{entry.NamespaceCode}.{entry.Key}";
+
+    /// <summary>
+    /// 词条矩阵搜索的命中口径（MASA-972）：全 Key（命名空间.Key）、源文案、上下文与<b>全部语种</b>的译文，
+    /// 一律忽略大小写做子串匹配。源语言不一定是中文——源文案是英文时，中文只是某条译文，
+    /// 只查 <see cref="TranslationEntry.SourceText"/> 就永远搜不到它；也不限于矩阵当前显示的语种列，
+    /// 词条实际带有的任何语种译文都算（例如未加列的 ru-RU）。
+    /// 关键词空白表示不筛选（与页面「没填搜索词」的口径一致）。
+    /// </summary>
+    public static bool MatchesSearch(TranslationEntry entry, string? keyword)
+    {
+        if (string.IsNullOrWhiteSpace(keyword))
+        {
+            return true;
+        }
+
+        return entry.Key.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+            || DisplayKey(entry).Contains(keyword, StringComparison.OrdinalIgnoreCase)
+            || entry.SourceText.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+            || (entry.Context?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false)
+            || entry.Translations.Any(t => t.Text.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
 }

@@ -299,10 +299,9 @@ public partial class Home
 
         if (!string.IsNullOrWhiteSpace(_searchKeyword))
         {
-            query = query.Where(e =>
-                e.Key.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase) ||
-                e.SourceText.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase) ||
-                (e.Context?.Contains(_searchKeyword, StringComparison.OrdinalIgnoreCase) ?? false));
+            // 命中口径（Key / 全 Key / 源文案 / 上下文 / 全部语种译文）统一在 EntryMatrix.MatchesSearch，
+            // 与单测钉住的是同一份：源语言为英文时搜中文译文也能命中（MASA-972）
+            query = query.Where(e => EntryMatrix.MatchesSearch(e, _searchKeyword));
         }
 
         if (_onlyNeedsReview)
