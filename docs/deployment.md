@@ -65,29 +65,49 @@ The admin UI's "AI fill" / "AI re-translate" actions call an OpenAI-compatible C
 | Setting | Default | Notes |
 |---|---|---|
 | `Endpoint` | `https://api.openai.com/v1` | Base URL of any OpenAI-compatible server (vLLM, llama.cpp, Docker Model Runner, Ollama `/v1`, …) |
-| `ModelId` | `gpt-4o-mini` | Exactly as listed by the server's `/v1/models`; a wrong name is a `404` that the UI shows |
-| `PromptMode` | `Chat` | `Chat`: general chat models, entries are sent in JSON batches. `Translation`: dedicated translation models such as Hy-MT3 — one request per entry × culture, using the model's official prompt templates |
-| `BatchSize` | `20` | Entries per request in `Chat` mode; ignored in `Translation` mode |
+| `ModelId` | `hy-mt3-7b-mlx` | Exactly as listed by the server's `/v1/models`; a wrong name is a `404` that the UI shows |
 | `MaxConcurrency` | `2` | In-flight model requests, shared by the whole site. Use `1` for a local server that queues parallel requests (the queueing time counts against the timeout) |
 | `RequestTimeoutSeconds` | `180` | Network timeout of one model request |
-| `Temperature`, `TopP`, `MaxOutputTokens` | not sent (`Translation`: `0.7`, `0.6`, `2048`) | Sent only when set — or by the `Translation` defaults |
+| `Temperature`, `TopP`, `MaxOutputTokens` | `0.7`, `0.6`, `2048` | Hy-MT3's recommended values when not configured; a configured value wins |
 | `TopK` | not sent | Not an OpenAI field: llama.cpp / vLLM / mlx-lm accept it, strict servers (OpenAI itself) answer `400`. Sent only when set |
 
 ### Dedicated translation model (Hy-MT3)
 
 ```json
-{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx", "PromptMode": "Translation" } } }
+{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } } }
 ```
 
 - Deploy the model on the endpoint first and check that it appears in `GET /v1/models` of the very `Endpoint` you configured (same host *and* port — a model served on another port of the same machine does not count); until then every AI action fails with a visible `404`.
-- In `Translation` mode each request carries one entry and one target language, formatted with the Default / Terminology / Personalization templates from the [Hy-MT3 model card](https://huggingface.co/tencent/Hy-MT3-7B): context, placeholders, HTML tags, max length and glossary rules become numbered translation tasks, and the language is named in full ("Traditional Chinese", not `zh-TW`). The reply *is* the translation (`<think>` blocks and code fences are stripped). A translation that breaks a blocking rule is regenerated once; if it still does, it is saved as "needs review".
+- Translation always uses a dedicated translation model's official instruction templates: each request carries one entry and one target language, formatted with the Default / Terminology / Personalization / Structured Data 2 (background information) templates from the [Hy-MT3 model card](https://huggingface.co/tencent/Hy-MT3-7B) — context, placeholders, HTML tags, max length and glossary rules become numbered translation tasks, and the language is named in full ("Traditional Chinese", not `zh-TW`). The reply *is* the translation (`<think>` blocks and code fences are stripped). A translation that breaks a blocking rule is regenerated once; if it still does, it is saved as "needs review".
+- There is no "general chat model + JSON batches" mode: a dedicated translation model does not follow format instructions and treats extra instructions as text to translate, so the prompt shape is bound to the model type and has no switch.
 - Throughput: a run makes `entries × cultures` requests, at most `MaxConcurrency` at a time — 200 entries into 3 cultures is 600 requests. Raise `MaxConcurrency` only if the server really runs requests in parallel.
-- The model card's sampling advice for the 7B model is `temperature 0.7, top_p 0.6, top_k 20, repetition_penalty 1.05`. The first two are the `Translation` defaults; set `TopK` to `20` if the server accepts it. `repetition_penalty` is not an OpenAI field — configure it on the serving side as the model's default generation parameter.
+- The model card's sampling advice for the 7B model is `temperature 0.7, top_p 0.6, top_k 20, repetition_penalty 1.05`. The first two are the defaults; set `TopK` to `20` if the server accepts it. `repetition_penalty` is not an OpenAI field — configure it on the serving side as the model's default generation parameter.
+
+## MCP (AI IDE integration)
+
+The site exposes an MCP endpoint at `/mcp` (HTTP transport) so an AI IDE can create and query entries directly. Tools: `list_entries`, `get_entry`, `upsert_entry`.
+
+- Authentication reuses the **project write key**: the client must send the `X-Lingua-Key` header and every tool takes a `project` argument — a missing key or a key that belongs to another project is rejected, so a key can only operate on its own project. Get or reset the key in the admin UI's "接入密钥" panel.
+- IDE configuration:
+
+```json
+{
+  "mcpServers": {
+    "masa-lingua": {
+      "url": "http://<host>:62641/mcp",
+      "headers": { "X-Lingua-Key": "lingua_sk_<project write key>" }
+    }
+  }
+}
+```
+
+- `upsert_entry` checks key-path conflicts before writing and refuses on conflict; it never touches existing translations.
+- `/mcp` is excluded from response compression (streamed responses must not be buffered).
 
 ## Access model
 
 - Machine-facing **read** endpoints (`/i18n/*`, manifest, glossary, SSE) are anonymous and CORS-open (`Access-Control-Allow-Origin: *`, `ETag` exposed). Deploy on a trusted network; published bundles are public by design.
-- **Write** endpoints are separate controls: project create/delete and import are network-gated (keep the port off the public internet), missing-key telemetry requires the project write key and is the only authenticated machine endpoint.
+- **Write** endpoints are separate controls: project create/delete and import are network-gated (keep the port off the public internet); missing-key telemetry and the MCP tools require the project write key.
 - The admin UI (`/`, `/glossary`, `/import-export`) requires SSO login — independent of the machine endpoints.
 
 ## CI/CD topology

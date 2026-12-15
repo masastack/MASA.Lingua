@@ -18,6 +18,23 @@
     var pageIndex = Math.Min(_pageIndex, totalPages - 1);
     var pageRows = rows.Skip(pageIndex * _pageSize).Take(_pageSize).ToList();
 
+    // 刚保存的词条临时置顶：矩阵按「命名空间 + Key」排序（与发布产物同序），新词条按字母序可能落在第几页，
+    // 保存完还得去翻页找。这里把它提到当前页第一行，并保持每页条数不变（挤掉本页最后一行）。
+    // 标记在下一次筛选 / 翻页 / 切项目时清除（见 Home.razor.cs 的 ClearJustSaved），之后恢复字母序。
+    if (_justSavedEntryId is { } justSavedId && pageRows.FindIndex(e => e.Id == justSavedId) != 0)
+    {
+        var justSaved = rows.FirstOrDefault(e => e.Id == justSavedId);
+        if (justSaved is not null)
+        {
+            pageRows.RemoveAll(e => e.Id == justSavedId);
+            pageRows.Insert(0, justSaved);
+            if (pageRows.Count > _pageSize)
+            {
+                pageRows.RemoveAt(pageRows.Count - 1);
+            }
+        }
+    }
+
     // 检查报告分页：与矩阵共用每页条数，页序号独立
     var reportTotalPages = Math.Max(1, (int)Math.Ceiling(_validationIssues.Count / (double)_pageSize));
     var reportPageIndex = Math.Min(_reportPageIndex, reportTotalPages - 1);
@@ -67,7 +84,7 @@
                         <MListItem OnClick="@(_ => OpenWriteKeyDrawer())">
                             <MListItemContent>
                                 <MListItemTitle>接入密钥</MListItemTitle>
-                                <MListItemSubtitle>缺词上报用的 X-Lingua-Key，可查看与重置</MListItemSubtitle>
+                                <MListItemSubtitle>缺词上报与 AI IDE 直连（MCP）用的 X-Lingua-Key，可查看与重置</MListItemSubtitle>
                             </MListItemContent>
                         </MListItem>
                     </MList>
@@ -378,6 +395,7 @@ else
                                           DefaultCulture="@DefaultCultureOrFallback"
                                           Notes="NotesFor(entry)"
                                           IsSharedScope="IsSharedScope"
+                                          IsJustSaved="@(_justSavedEntryId == entry.Id)"
                                           Impact="SharedImpactOf(entry)"
                                           Busy="_isBusy"
                                           Ai="AiStateOf(entry)"
@@ -606,25 +624,55 @@ else
 </SlideOver>
 
 <SlideOver Open="@_writeKeyDrawer" Title="接入密钥"
-           Intro="项目写密钥用于缺词上报鉴权（X-Lingua-Key 请求头）。仅服务端 SDK 携带；MAUI / Vue 客户端不支持上报，密钥不要下发到终端。"
+           Intro="项目写密钥用于缺词上报与 AI IDE 直连（MCP）鉴权，都走 X-Lingua-Key 请求头。仅服务端 SDK 与你自己的 AI IDE 携带；MAUI / Vue 客户端不支持上报，密钥不要下发到终端。"
            OnClose="CloseWriteKeyDrawer">
     <ChildContent>
         @if (CurrentProject is { } keyProject)
         {
-            <div>
-                <div class="text-body-2 mb-1">当前密钥</div>
-                <div class="d-flex lingua-inline-gap">
-                    <MTextField TValue="string"
-                                Value="@(_revealWriteKey ? keyProject.WriteKey : "••••••••••••••••••••••••")"
-                                Readonly="true" Dense Outlined HideDetails="true" Class="flex-grow-1" aria-label="当前密钥" />
-                    <MButton Outlined OnClick="RevealWriteKey">@(_revealWriteKey ? "隐藏" : "显示")</MButton>
-                    <MButton Outlined OnClick="CopyWriteKey" Disabled="@(_revealWriteKey is false || keyProject.WriteKey is null)">复制</MButton>
+            <div class="lingua-stack-lg">
+                <div>
+                    <div class="text-body-2 mb-1">当前密钥</div>
+                    <div class="d-flex lingua-inline-gap">
+                        <MTextField TValue="string"
+                                    Value="@(_revealWriteKey ? keyProject.WriteKey : "••••••••••••••••••••••••")"
+                                    Readonly="true" Dense Outlined HideDetails="true" Class="flex-grow-1" aria-label="当前密钥" />
+                        <MButton Outlined OnClick="RevealWriteKey">@(_revealWriteKey ? "隐藏" : "显示")</MButton>
+                        <MButton Outlined OnClick="CopyWriteKey" Disabled="@(_revealWriteKey is false || keyProject.WriteKey is null)">复制</MButton>
+                    </div>
+                </div>
+
+                @* MCP 接入说明：密钥就是凭据，所以放在同一个抽屉里——找密钥的人正好是要配 IDE 的人 *@
+                <div>
+                    <div class="text-body-2 mb-1">AI IDE 直连（MCP）</div>
+                    <p class="text-caption text--secondary mb-2">
+                        把下面这段配置加进 AI IDE 的 MCP 服务器配置（<code class="lingua-code">mcp.json</code> / <code class="lingua-code">.mcp.json</code>），
+                        即可在 IDE 里直接查词条、建词条。地址是当前站点地址，密钥填本面板的写密钥；每个工具都要带
+                        <code class="lingua-code">project</code> 参数，填项目编码 <code class="lingua-code">@keyProject.Code</code>。
+                    </p>
+                    <pre class="code" tabindex="0" aria-label="MCP 客户端配置">@McpConfigJson</pre>
+                    <div class="d-flex align-center lingua-inline-gap mt-2">
+                        <MButton Outlined OnClick="CopyMcpConfigAsync" Disabled="@(_revealWriteKey is false || keyProject.WriteKey is null)">复制配置</MButton>
+                        <span class="text-caption text--secondary">先点「显示」，配置里的密钥才是真实值。</span>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="text-body-2 mb-1">可用工具</div>
+                    <ul class="text-caption text--secondary mb-0 pl-4">
+                        <li><code class="lingua-code">list_entries</code>：按命名空间 / 关键字查词条及译文状态（最多 200 条）——写之前先查，避免重复造词条。</li>
+                        <li><code class="lingua-code">get_entry</code>：按（命名空间, Key）查一条词条的源文案、上下文与各语种译文。</li>
+                        <li><code class="lingua-code">upsert_entry</code>：创建或更新词条的源文案、上下文说明与最大长度；<strong>不会改动任何已有译文</strong>，新词条的译文为缺失，可在「AI 批量补全」里生成。</li>
+                    </ul>
+                    <p class="text-caption text--secondary mt-2 mb-0">
+                        一把密钥只能操作它自己的项目（密钥与 <code class="lingua-code">project</code> 不匹配会被拒绝）；
+                        写成会破坏发布文件的键路径冲突时，<code class="lingua-code">upsert_entry</code> 会直接拒绝并说明冲突。
+                    </p>
                 </div>
             </div>
         }
     </ChildContent>
     <FooterContent>
-        <span class="text-caption text--secondary">业务项目配置 <code class="lingua-code">Lingua:WriteKey</code> 填这里复制的密钥；重置后旧密钥立即失效，需同步更新业务配置。</span>
+        <span class="text-caption text--secondary">业务项目配置 <code class="lingua-code">Lingua:WriteKey</code> 填这里复制的密钥；重置后旧密钥立即失效，需同步更新业务配置与 IDE 里的 MCP 配置。</span>
         <MButton Outlined Color="error" OnClick="RegenerateWriteKeyAsync" Disabled="@_isBusy">重置密钥</MButton>
     </FooterContent>
 </SlideOver>

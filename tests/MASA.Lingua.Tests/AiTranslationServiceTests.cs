@@ -13,7 +13,8 @@ using Xunit;
 namespace MASA.Lingua.Tests;
 
 /// <summary>
-/// AI 翻译服务的行为约定：分块请求、失败一律可见（抛 AiTranslationException）、绝不用本地内容兜底。
+/// AI 翻译服务的行为约定：一条词条 × 一个语种一次请求、失败一律可见（抛 AiTranslationException）、绝不用本地内容兜底。
+/// 提示词形态（官方模板逐字文本）在 <see cref="AiTranslationModeTests"/> 里断言，这里只看服务层面的编排。
 /// </summary>
 public sealed class AiTranslationServiceTests
 {
@@ -23,7 +24,6 @@ public sealed class AiTranslationServiceTests
     /// </summary>
     private static AiTranslationService Create(
         IChatClient client,
-        int batchSize = 20,
         string model = "test-model",
         string endpoint = "http://10.0.0.5:11434/v1",
         int maxConcurrency = 1) =>
@@ -35,21 +35,16 @@ public sealed class AiTranslationServiceTests
             {
                 ModelId = model,
                 Endpoint = endpoint,
-                BatchSize = batchSize,
                 MaxConcurrency = maxConcurrency
             }));
 
     private static AiTranslationRequestItem Item(string key, string source) =>
         new(Guid.NewGuid(), "ns", key, source, null, null);
 
-    /// <summary>构造一份「id → 译文」的模型回复。</summary>
-    private static string Reply(IEnumerable<AiTranslationRequestItem> items, string text = "T") =>
-        "{" + string.Join(",", items.Select(i => $"\"{i.EntryId}\":\"{text}\"")) + "}";
-
     [Fact]
     public async Task Empty_Input_Should_Return_Empty_Without_Calling_The_Model()
     {
-        var client = new ScriptedChatClient("{}");
+        var client = new ScriptedChatClient("T");
         var service = Create(client);
 
         Assert.Empty(await service.TranslateBatchAsync("p", "zh-CN", ["en-US"], [], []));
@@ -75,7 +70,7 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public async Task Timeout_Should_Be_Reported_As_Timeout_With_BatchSize_Hint()
+    public async Task Timeout_Should_Be_Reported_As_Timeout_With_Concurrency_Hint()
     {
         var client = new ScriptedChatClient(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
         var service = Create(client);
@@ -84,7 +79,8 @@ public sealed class AiTranslationServiceTests
             service.TranslateBatchAsync("p", "zh-CN", ["en-US"], [Item("save", "保存")], []));
 
         Assert.Contains("超时", ex.Message);
-        Assert.Contains("Lingua:AI:BatchSize", ex.Message);
+        Assert.Contains("Lingua:AI:RequestTimeoutSeconds", ex.Message);
+        Assert.Contains("Lingua:AI:MaxConcurrency", ex.Message);
     }
 
     [Fact]
@@ -107,59 +103,33 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public async Task Items_Should_Be_Chunked_By_BatchSize_And_Each_Request_Only_Carries_Its_Own_Items()
+    public async Task One_Request_Per_Entry_And_Culture_In_Declared_Order()
     {
-        var items = Enumerable.Range(0, 5).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
-        var client = new ScriptedChatClient(
-            Reply(items.Take(2)),
-            Reply(items.Skip(2).Take(2)),
-            Reply(items.Skip(4)));
-        var service = Create(client, batchSize: 2);
-
-        var results = await service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, []);
-
-        Assert.Equal(items.Select(i => i.EntryId), results.Select(r => r.EntryId));
-        Assert.Equal(3, client.Prompts.Count);
-
-        var chunks = new[] { items[..2], items[2..4], items[4..] };
-        for (var c = 0; c < chunks.Length; c++)
-        {
-            foreach (var item in items)
-            {
-                var inThisChunk = chunks[c].Contains(item);
-                Assert.Equal(inThisChunk, client.Prompts[c].Contains(item.EntryId.ToString()));
-            }
-        }
-    }
-
-    [Fact]
-    public async Task Chunking_Should_Apply_Per_Target_Culture()
-    {
-        var items = Enumerable.Range(0, 3).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
-        var client = new ScriptedChatClient(
-            Reply(items.Take(2), "EN"), Reply(items.Skip(2), "EN"),
-            Reply(items.Take(2), "JA"), Reply(items.Skip(2), "JA"));
-        var service = Create(client, batchSize: 2);
+        var items = new[] { Item("k0", "文案0"), Item("k1", "文案1") };
+        var client = new ScriptedChatClient("EN0", "EN1", "JA0", "JA1");
+        var service = Create(client);
 
         var results = await service.TranslateBatchAsync("p", "zh-CN", ["en-US", "ja-JP"], items, []);
 
+        // 2 词条 × 2 语种 = 4 次请求，顺序是「语种声明顺序 × 词条顺序」
         Assert.Equal(4, client.Prompts.Count);
-        Assert.Equal(3, results.Count(r => r.TargetCulture == "en-US" && r.TranslatedText == "EN"));
-        Assert.Equal(3, results.Count(r => r.TargetCulture == "ja-JP" && r.TranslatedText == "JA"));
+        Assert.Equal(new[] { "en-US", "en-US", "ja-JP", "ja-JP" }, results.Select(r => r.TargetCulture));
+        Assert.Equal(new[] { "EN0", "EN1", "JA0", "JA1" }, results.Select(r => r.TranslatedText));
+        Assert.Equal(items.Concat(items).Select(i => i.EntryId), results.Select(r => r.EntryId));
     }
 
     [Fact]
-    public async Task Later_Chunk_Failure_Should_Keep_Earlier_Chunks_As_PartialResults_And_Stop()
+    public async Task Later_Entry_Failure_Should_Keep_Earlier_Results_As_PartialResults_And_Stop()
     {
         var items = Enumerable.Range(0, 4).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
-        var client = new ScriptedChatClient(Reply(items.Take(2)), new HttpRequestException("503 service busy"));
-        var service = Create(client, batchSize: 2);
+        var client = new ScriptedChatClient("T0", new HttpRequestException("503 service busy"));
+        var service = Create(client);
 
         var ex = await Assert.ThrowsAsync<AiTranslationException>(() =>
             service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, []));
 
         Assert.Contains("503 service busy", ex.Message);
-        Assert.Equal(items.Take(2).Select(i => i.EntryId), ex.PartialResults.Select(r => r.EntryId));
+        Assert.Equal([items[0].EntryId], ex.PartialResults.Select(r => r.EntryId));
         Assert.Equal(2, client.Prompts.Count);
     }
 
@@ -235,11 +205,11 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public async Task Concurrent_Chunks_Should_Be_Limited_To_MaxConcurrency_And_Results_Keep_Declared_Order()
+    public async Task Concurrent_Requests_Should_Be_Limited_To_MaxConcurrency_And_Results_Keep_Declared_Order()
     {
         var items = Enumerable.Range(0, 12).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
         var client = new ControlledChatClient();
-        var service = Create(client, batchSize: 2, maxConcurrency: 3); // 6 块，最多 3 个在途
+        var service = Create(client, maxConcurrency: 3); // 12 条请求，最多 3 个在途
 
         var run = service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, []);
 
@@ -249,13 +219,10 @@ public sealed class AiTranslationServiceTests
 
         // 按请求到达的顺序逐个完成（新名额放行后才会出现后面的请求）；不论完成先后，汇总都必须按声明顺序
         var served = 0;
-        while (served < 6)
+        while (served < items.Length)
         {
             await WaitUntilAsync(() => client.Calls.Count > served);
-            var call = client.Calls[served];
-            var ids = System.Text.RegularExpressions.Regex.Matches(call.Prompt, "[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}")
-                .Select(m => m.Value).Distinct();
-            call.Reply.TrySetResult("{" + string.Join(",", ids.Select(id => $"\"{id}\":\"T\"")) + "}");
+            client.Calls[served].Reply.TrySetResult("T");
             served++;
         }
 
@@ -265,21 +232,21 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public async Task Concurrent_Failure_Should_Cancel_InFlight_Stop_Launching_And_Keep_Completed_Chunks()
+    public async Task Concurrent_Failure_Should_Cancel_InFlight_Stop_Launching_And_Keep_Completed_Results()
     {
         var items = Enumerable.Range(0, 4).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
         var client = new ControlledChatClient();
-        var service = Create(client, batchSize: 1, maxConcurrency: 2); // 4 块，同时 2 个在途
+        var service = Create(client, maxConcurrency: 2); // 4 条请求，同时 2 个在途
 
         var run = service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, []);
 
         await WaitUntilAsync(() => client.Calls.Count == 2);
 
-        // 第 0 块成功 → 空出一个名额，第 2 块开始请求
-        client.Calls[0].Reply.TrySetResult($"{{\"{items[0].EntryId}\":\"T0\"}}");
+        // 第 0 条成功 → 空出一个名额，第 2 条开始请求
+        client.Calls[0].Reply.TrySetResult("T0");
         await WaitUntilAsync(() => client.Calls.Count == 3);
 
-        // 第 1 块失败：第 2 块（在途）被取消，第 3 块不会再发起
+        // 第 1 条失败：第 2 条（在途）被取消，第 3 条不会再发起
         client.Calls[1].Reply.TrySetException(new HttpRequestException("503 service busy"));
 
         var ex = await Assert.ThrowsAsync<AiTranslationException>(() => run);
@@ -294,7 +261,7 @@ public sealed class AiTranslationServiceTests
     {
         var items = Enumerable.Range(0, 4).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
         var client = new ControlledChatClient();
-        var service = Create(client, batchSize: 1, maxConcurrency: 2);
+        var service = Create(client, maxConcurrency: 2);
         using var cts = new CancellationTokenSource();
 
         var run = service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, [], cts.Token);
@@ -306,42 +273,10 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public async Task Items_Missing_From_Reply_Should_Be_Reported_And_Never_Padded()
-    {
-        var items = Enumerable.Range(0, 3).Select(i => Item($"k{i}", $"文案{i}")).ToArray();
-        var client = new ScriptedChatClient(Reply(items.Take(2)));
-        var service = Create(client);
-
-        var ex = await Assert.ThrowsAsync<AiTranslationException>(() =>
-            service.TranslateBatchAsync("p", "zh-CN", ["en-US"], items, []));
-
-        Assert.Contains("漏返了 1 条", ex.Message);
-        Assert.Equal(items.Take(2).Select(i => i.EntryId), ex.PartialResults.Select(r => r.EntryId));
-    }
-
-    [Theory]
-    [InlineData("抱歉，我无法完成这个请求。", "没有 JSON 对象")]
-    [InlineData("{\"not-a-guid\": \"x\"}", "无法解析")]
-    [InlineData("{\"00000000-0000-0000-0000-000000000000\": \"x\"}", "找不到任何词条的译文")]
-    public async Task Unusable_Reply_Should_Throw_A_Readable_Error(string reply, string expectedFragment)
-    {
-        var client = new ScriptedChatClient(reply);
-        var service = Create(client);
-
-        var ex = await Assert.ThrowsAsync<AiTranslationException>(() =>
-            service.TranslateBatchAsync("p", "zh-CN", ["en-US"], [Item("save", "保存")], []));
-
-        Assert.Contains(expectedFragment, ex.Message);
-        Assert.Contains("test-model", ex.Message);
-        Assert.Empty(ex.PartialResults);
-    }
-
-    [Fact]
-    public async Task Reasoning_Block_With_Braces_Should_Be_Stripped_Before_Parsing()
+    public async Task Reasoning_Block_With_Braces_Should_Be_Stripped_Before_Using_The_Reply()
     {
         var item = Item("count", "保存 {count} 项");
-        var json = "{\"" + item.EntryId + "\": \"Save {count} items\"}";
-        var reply = "<think>placeholder {count} must stay; answer looks like {\"id\": \"text\"}</think>\n```json\n" + json + "\n```";
+        var reply = "<think>placeholder {count} must stay; answer looks like {\"id\": \"text\"}</think>\n```json\nSave {count} items\n```";
         var service = Create(new ScriptedChatClient(reply));
 
         var result = Assert.Single(await service.TranslateBatchAsync("p", "zh-CN", ["en-US"], [item], []));
@@ -364,9 +299,7 @@ public sealed class AiTranslationServiceTests
         };
 
         // 首次译文没用标准术语 → 触发修复重试；修复请求本身失败
-        var client = new ScriptedChatClient(
-            "{\"" + item.EntryId + "\": \"Go to Dashboard\"}",
-            new HttpRequestException("repair endpoint down"));
+        var client = new ScriptedChatClient("Go to Dashboard", new HttpRequestException("repair endpoint down"));
         var service = Create(client);
 
         var result = Assert.Single(await service.TranslateBatchAsync("p", "zh-CN", ["en-US"], [item], glossary));
@@ -386,19 +319,18 @@ public sealed class AiTranslationServiceTests
     }
 
     [Fact]
-    public void AddLinguaAi_Should_Register_The_Configured_Model_With_Default_BatchSize()
+    public void AddLinguaAi_Should_Register_The_Configured_Model()
     {
         using var provider = BuildAiServices(new()
         {
             ["Lingua:AI:Endpoint"] = "http://10.0.0.5:11434/v1",
-            ["Lingua:AI:ModelId"] = "qwen3.8:27b-mlx"
+            ["Lingua:AI:ModelId"] = "hy-mt3-7b-mlx"
         });
 
         Assert.NotNull(provider.GetService<IChatClient>());
 
         var options = provider.GetRequiredService<IOptions<LinguaAiOptions>>().Value;
-        Assert.Equal("qwen3.8:27b-mlx", options.ModelId);
-        Assert.Equal(LinguaAiOptions.DefaultBatchSize, options.BatchSize);
+        Assert.Equal("hy-mt3-7b-mlx", options.ModelId);
     }
 
     [Fact]

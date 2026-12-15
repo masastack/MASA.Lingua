@@ -20,8 +20,7 @@ using Xunit;
 namespace MASA.Lingua.Tests;
 
 /// <summary>
-/// <see cref="AiPromptMode.Translation"/>（专用翻译模型，如 Hy-MT3）的行为约定：
-/// 逐条请求、只发官方模板、回复即译文、校验失败按同一套约束修复一次、采样参数随请求发出。
+/// 专用翻译模型（如 Hy-MT3）的行为约定：逐条请求、只发官方模板、回复即译文、校验失败按同一套约束修复一次、采样参数随请求发出。
 /// 提示词文本逐字断言：它是对照模型官方文档的契约，改一个字都可能改变模型的行为。
 /// </summary>
 public sealed class AiTranslationModeTests
@@ -45,7 +44,6 @@ public sealed class AiTranslationModeTests
         {
             ModelId = Model,
             Endpoint = Endpoint,
-            PromptMode = AiPromptMode.Translation,
             MaxConcurrency = 1
         };
         configure?.Invoke(options);
@@ -84,15 +82,15 @@ public sealed class AiTranslationModeTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task Each_Entry_And_Culture_Gets_Its_Own_Single_User_Message_Regardless_Of_BatchSize()
+    public async Task Each_Entry_And_Culture_Gets_Its_Own_Single_User_Message()
     {
         var items = new[] { Item("save", "保存"), Item("cancel", "取消") };
         var client = new ResponderChatClient(EchoSource);
-        var service = Create(client, o => o.BatchSize = 20);
+        var service = Create(client);
 
         var results = await service.TranslateBatchAsync("p", "zh-CN", ["en-US", "ja-JP"], items, []);
 
-        // 2 词条 × 2 语种 = 4 次请求；BatchSize = 20 在此模式下不起作用
+        // 2 词条 × 2 语种 = 4 次请求：专用翻译模型只认单条翻译模板，不会按 id 批量返回
         Assert.Equal(
             new[] { DefaultEnglish + "保存", DefaultEnglish + "取消", DefaultJapanese + "保存", DefaultJapanese + "取消" },
             client.Prompts);
@@ -146,6 +144,23 @@ public sealed class AiTranslationModeTests
     // ------------------------------------------------------------------
 
     [Fact]
+    public async Task Context_Alone_Uses_The_Official_Background_Information_Template()
+    {
+        var item = Item("save", "保存", context: "  收银台底部主按钮  ");
+        var client = new ResponderChatClient(_ => "Save");
+
+        var result = Assert.Single(await Create(client).TranslateBatchAsync("p", "zh-CN", ["en-US"], [item], []));
+
+        Assert.Equal(
+            "[Background Information]\n收银台底部主按钮\n\n" +
+            "Please translate the following text into English, taking the provided background information into consideration.\n\n" +
+            "[Source Text]\n保存",
+            Assert.Single(client.Prompts));
+        Assert.Equal("Save", result.TranslatedText);
+        Assert.Empty(result.ValidationIssues);
+    }
+
+    [Fact]
     public async Task Context_Placeholders_And_MaxLength_Become_A_Numbered_Task_List()
     {
         var item = Item("selected", "已选择 {count} 项，共 {total} 项", context: "表格底部的选中数量提示", maxLength: 30);
@@ -156,7 +171,7 @@ public sealed class AiTranslationModeTests
         Assert.Equal(
             "[Source Text]\n已选择 {count} 项，共 {total} 项\n\n" +
             "[Translation Tasks]\n" +
-            "1. Take the following context into account: 表格底部的选中数量提示\n" +
+            "1. Take the following background information into consideration: 表格底部的选中数量提示\n" +
             "2. Keep these placeholders exactly as written, without translating or changing them: {count}, {total}.\n" +
             "3. The translation must not be longer than 30 characters.\n" +
             $"4. {OnlyOutputTask}\n" +
@@ -274,7 +289,7 @@ public sealed class AiTranslationModeTests
         Assert.Equal(
             "[Source Text]\n在 Lingua 里进入工作台，共 {count} 项\n\n" +
             "[Translation Tasks]\n" +
-            "1. Take the following context into account: 导航提示\n" +
+            "1. Take the following background information into consideration: 导航提示\n" +
             "2. Do not translate \"Lingua\"; keep it exactly as \"Lingua\".\n" +
             "3. Translate \"工作台\" as \"Workspace\".\n" +
             "4. Never translate \"工作台\" as \"Dashboard\".\n" +
@@ -440,7 +455,7 @@ public sealed class AiTranslationModeTests
     }
 
     [Fact]
-    public async Task An_Empty_Reply_Fails_With_A_Hint_About_PromptMode()
+    public async Task An_Empty_Reply_Fails_With_A_Readable_Reason()
     {
         var client = new ResponderChatClient(_ => "  \n");
 
@@ -448,13 +463,12 @@ public sealed class AiTranslationModeTests
             Create(client).TranslateBatchAsync("p", "zh-CN", ["en-US"], [Item("save", "保存")], []));
 
         Assert.Contains("空内容", ex.Message);
-        Assert.Contains("Lingua:AI:PromptMode", ex.Message);
         Assert.Contains(Model, ex.Message);
         Assert.Empty(ex.PartialResults);
     }
 
     [Fact]
-    public async Task A_Timeout_Points_At_RequestTimeoutSeconds_And_MaxConcurrency_Not_BatchSize()
+    public async Task A_Timeout_Points_At_RequestTimeoutSeconds_And_MaxConcurrency()
     {
         var client = new ResponderChatClient(_ => new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
 
@@ -464,7 +478,6 @@ public sealed class AiTranslationModeTests
         Assert.Contains("超时", ex.Message);
         Assert.Contains("Lingua:AI:RequestTimeoutSeconds", ex.Message);
         Assert.Contains("Lingua:AI:MaxConcurrency", ex.Message);
-        Assert.DoesNotContain("BatchSize", ex.Message); // 此模式逐条请求，BatchSize 与超时无关
     }
 
     // ------------------------------------------------------------------
@@ -472,7 +485,7 @@ public sealed class AiTranslationModeTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task Translation_Mode_Sends_The_Official_Sampling_Defaults_Without_TopK()
+    public async Task The_Official_Sampling_Defaults_Are_Sent_Without_TopK()
     {
         var client = new ResponderChatClient(_ => "T");
 
@@ -508,30 +521,6 @@ public sealed class AiTranslationModeTests
         Assert.Equal(512, options.MaxOutputTokens);
         Assert.NotNull(options.RawRepresentationFactory);
         Assert.IsType<ChatCompletionOptions>(options.RawRepresentationFactory(client));
-    }
-
-    [Fact]
-    public async Task Chat_Mode_Sends_No_Options_Unless_They_Are_Configured()
-    {
-        var item = Item("save", "保存");
-        var reply = "{\"" + item.EntryId + "\":\"Save\"}";
-
-        var plain = new ResponderChatClient(_ => reply);
-        await Create(plain, o => o.PromptMode = AiPromptMode.Chat).TranslateBatchAsync("p", "zh-CN", ["en-US"], [item], []);
-        Assert.Null(Assert.Single(plain.Requests).Options);
-
-        var tuned = new ResponderChatClient(_ => reply);
-        await Create(tuned, o =>
-        {
-            o.PromptMode = AiPromptMode.Chat;
-            o.Temperature = 0.1f;
-        }).TranslateBatchAsync("p", "zh-CN", ["en-US"], [item], []);
-
-        var options = Assert.Single(tuned.Requests).Options;
-        Assert.NotNull(options);
-        Assert.Equal(0.1f, options.Temperature);
-        Assert.Null(options.TopP);
-        Assert.Null(options.MaxOutputTokens);
     }
 
     /// <summary>
@@ -664,27 +653,12 @@ public sealed class AiTranslationModeTests
     }
 
     [Fact]
-    public void PromptMode_Defaults_To_Chat_So_Existing_Deployments_Keep_Their_Behaviour()
-    {
-        using var provider = BuildAiServices(new() { ["Lingua:AI:Endpoint"] = Endpoint });
-
-        var options = provider.GetRequiredService<IOptions<LinguaAiOptions>>().Value;
-
-        Assert.Equal(AiPromptMode.Chat, options.PromptMode);
-        Assert.Null(options.Temperature);
-        Assert.Null(options.TopP);
-        Assert.Null(options.TopK);
-        Assert.Null(options.MaxOutputTokens);
-    }
-
-    [Fact]
-    public void Translation_Mode_And_Sampling_Options_Bind_From_Configuration()
+    public void Sampling_Options_Bind_From_Configuration()
     {
         using var provider = BuildAiServices(new()
         {
             ["Lingua:AI:Endpoint"] = Endpoint,
             ["Lingua:AI:ModelId"] = Model,
-            ["Lingua:AI:PromptMode"] = "Translation",
             ["Lingua:AI:Temperature"] = "0.3",
             ["Lingua:AI:TopP"] = "0.8",
             ["Lingua:AI:TopK"] = "20",
@@ -693,7 +667,6 @@ public sealed class AiTranslationModeTests
 
         var options = provider.GetRequiredService<IOptions<LinguaAiOptions>>().Value;
 
-        Assert.Equal(AiPromptMode.Translation, options.PromptMode);
         Assert.Equal(0.3f, options.Temperature);
         Assert.Equal(0.8f, options.TopP);
         Assert.Equal(20, options.TopK);

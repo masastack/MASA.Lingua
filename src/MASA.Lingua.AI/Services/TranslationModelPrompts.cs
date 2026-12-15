@@ -6,13 +6,15 @@ namespace MASA.Lingua.AI.Services;
 
 /// <summary>
 /// 专用翻译模型（Hy-MT3 等）的提示词。这类模型按固定的翻译指令模板训练、没有默认系统提示词，
-/// 也不会遵循「只返回 JSON」之类的格式指令，所以这里只产出模型官方文档公布的三种模板（英文列，目标语言写全称），回复即译文：
+/// 也不会遵循「只返回 JSON」之类的格式指令，所以这里只产出模型官方文档公布的模板（英文列，目标语言写全称），回复即译文：
 /// <list type="bullet">
 /// <item><b>Default Translation</b>：没有任何额外约束时；</item>
 /// <item><b>Terminology</b>：只有「必须译为」的术语约束时（"X translates to Y"）；</item>
-/// <item><b>Personalization</b>：其余约束（上下文、占位符、HTML 标签、长度、禁译 / 禁用译法……）逐条写进 [Translation Tasks]。</item>
+/// <item><b>Structured Data 2（背景信息）</b>：只有词条上下文说明时，先给背景信息、再给待翻译文本；</item>
+/// <item><b>Personalization</b>：其余约束（上下文与术语 / 占位符 / HTML 标签 / 长度 / 禁译 / 禁用译法并存……）逐条写进 [Translation Tasks]。</item>
 /// </list>
-/// 模板原文见 https://huggingface.co/tencent/Hy-MT3-7B 的「Hy-MT3 Translation Task Instruction Examples」。
+/// 模板原文见 https://huggingface.co/tencent/Hy-MT3-7B 的「Hy-MT3 Translation Task Instruction Examples」
+/// （模型卡共列 7 类模板，本项目实现上述 4 种）。
 /// 文档里模板文字上的 Markdown 加粗 / 斜体只是排版，不属于提示词本身。
 /// 换行统一用 \n：提示词是发给模型的文本，不能随运行平台变化。
 /// </summary>
@@ -33,10 +35,11 @@ internal static class TranslationModelPrompts
         var glossary = GlossaryDirectives.From(relevantTerms, targetCulture);
 
         // 术语里「必须译为」可以单独走 Terminology 模板，所以各类约束先分开收集，最后再决定用哪个模板
+        var background = string.IsNullOrWhiteSpace(item.Context) ? null : item.Context.Trim();
         var context = new List<string>();
-        if (!string.IsNullOrWhiteSpace(item.Context))
+        if (background is not null)
         {
-            context.Add($"Take the following context into account: {item.Context.Trim()}");
+            context.Add($"Take the following background information into consideration: {background}");
         }
 
         var keepAsIs = glossary.Keep
@@ -81,6 +84,14 @@ internal static class TranslationModelPrompts
                 : Terminology(language, source, glossary.Translations);
         }
 
+        // 只有上下文、没有其他约束：走官方的「背景信息」模板。
+        // Personalization 的任务清单是为多约束准备的，单给一段背景信息时官方另有专门的模板。
+        if (background is not null &&
+            keepAsIs.Count + forbidden.Count + format.Count + repair.Count + glossary.Translations.Count == 0)
+        {
+            return BackgroundInformation(language, background, source);
+        }
+
         var translateAs = glossary.Translations
             .Select(t => $"Translate \"{t.Term}\" as \"{t.Target}\".")
             .ToList();
@@ -103,6 +114,12 @@ internal static class TranslationModelPrompts
         $"Translate the following text into {language}. " +
         "Note that you must ONLY output the translated result without any additional explanation:\n\n" +
         source;
+
+    /// <summary>官方「Structured Data 2」模板：先给背景信息，再给待翻译文本。</summary>
+    internal static string BackgroundInformation(string language, string background, string source) =>
+        $"[Background Information]\n{background}\n\n" +
+        $"Please translate the following text into {language}, taking the provided background information into consideration.\n\n" +
+        $"[Source Text]\n{source}";
 
     /// <summary>
     /// 官方「Personalization」模板：约束逐条编号写进 [Translation Tasks]，最后一条固定是「把 [Source Text] 翻译成目标语言」。

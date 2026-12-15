@@ -25,6 +25,16 @@
     <script src="_content/Masa.Blazor/js/masa-blazor.js"></script>
     <script src="_framework/blazor.web.js"></script>
     <script>
+        // 保存词条后把那一行滚进视野（Home 的 OnAfterRenderAsync 调用）。
+        // 开了系统「减少动态效果」时不做平滑滚动：CSS 的 reduced-motion 兜底管不到 JS 里的滚动行为。
+        window.linguaScrollIntoView = function (selector) {
+            var el = document.querySelector(selector);
+            if (!el || !el.scrollIntoView) return;
+            var smooth = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+            el.scrollIntoView({ block: 'center', behavior: smooth });
+        };
+    </script>
+    <script>
         // 时间戳本地化：服务端按固定东八区渲染兜底文本，这里改写成访问者浏览器所在时区。
         // 用 MutationObserver 而不是逐组件 IJSRuntime 调用：词条矩阵一次渲染上百行，
         // 每行一次 interop 会把电路消息量放大一个数量级。

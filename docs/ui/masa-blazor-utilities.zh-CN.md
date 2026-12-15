@@ -709,6 +709,7 @@ red--text       grey lighten-2    （存在，但是 Material 固定色）
 | `.lingua-matrix th.ai-col` / `td.ai-col` | 粘性 AI 列：`position: sticky` + 背景（Masa 无 `position-*`） | 是（token） |
 | `.cell` / `.cell-input` | 原生 `<input>` 的编辑形态（静止虚线 → 悬停实线 → 聚焦主色）；键击级性能优化依赖原生 input，不能用 `MTextField`；含换行译文的只读格带手形光标（点它去侧栏编辑） | 是（token） |
 | `.lingua-matrix tbody tr` | 矩阵行的固定高度（44px）。表格行的 `height` 是最小高度，放得下词条列的两行（24 + 16）与译文格的 34px 输入框，所以每行等高、悬停 / 聚焦 / 编辑都不变 | 否 |
+| `.lingua-matrix tbody tr.is-just-saved > td:not(.ai-col)` | 刚保存的词条整行淡主色底（配「刚保存」标签 + 置顶），让保存完一眼看得见。行底色没有工具类可表达（`MSimpleTable` 的行不接受背景参数）；只改背景色，不碰尺寸；粘性的 AI 列自带不透明底色，横向滚动时不能透出下面的内容，所以排除 | 是（token） |
 | `.lingua-key` | 词条列第一行（键名 + 共享 / 自动上报标签）：flex 单行 + `white-space: nowrap`，`min-height: 24px`（= `MChip Small` 的高度）。窄屏下标签折到第二行会把这一行撑高 | 否 |
 | `.ctx-inline` / `.ctx-input` / `.ctx-limit` | 词条列第二行「上下文与约束」（+ 长度上限）：固定 16px，与 `.cell-input` 共用字体与过渡。静止时边框与占位符透明、只露出已填内容；悬停整行 → 悬停输入框 → 聚焦只换颜色，不换尺寸；`@media (hover: none)` 下常驻显出（触摸屏没有悬停） | 是（token） |
 | `.cell-tools` | 未保存格子的「保存 / 撤销」图标按钮：绝对定位叠在输入框右端、脱离文档流，出现与否都不占位（`.cell.is-dirty .cell-input` 的 `padding-right` 给它让位）。Masa 没有 `position-*` 工具类 | 否 |

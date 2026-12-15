@@ -44,8 +44,8 @@
                 }
 
                 <MTextField TValue="string" @bind-Value="form.Context" Dense Outlined
-                            Label="上下文与约束（选填）"
-                            Hint="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
+                            Label="上下文说明（选填）"
+                            Hint="给 AI 翻译的补充说明，如词性、使用场景、语气；固定译法请用术语库。修改后 AI 译文会打回待复核"
                             PersistentHint="true" />
 
                 @foreach (var culture in Cultures)

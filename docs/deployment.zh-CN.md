@@ -65,29 +65,49 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `Endpoint` | `https://api.openai.com/v1` | 任意 OpenAI 兼容服务的根地址（vLLM、llama.cpp、Docker Model Runner、Ollama `/v1` 等） |
-| `ModelId` | `gpt-4o-mini` | 以服务端 `/v1/models` 列出的名字为准；名字对不上是 404，界面会直接显示 |
-| `PromptMode` | `Chat` | `Chat`：通用对话模型，词条按 JSON 批量发送。`Translation`：专用翻译模型（如 Hy-MT3），一条词条 × 一个语种一次请求，使用模型官方提示模板 |
-| `BatchSize` | `20` | `Chat` 模式每次请求携带的词条数；`Translation` 模式不起作用 |
+| `ModelId` | `hy-mt3-7b-mlx` | 以服务端 `/v1/models` 列出的名字为准；名字对不上是 404，界面会直接显示 |
 | `MaxConcurrency` | `2` | 同时在途的模型请求数，整站共享。会把并发请求排队的本地服务请设为 `1`（排队时间也算进超时） |
 | `RequestTimeoutSeconds` | `180` | 单次模型请求的网络超时 |
-| `Temperature`、`TopP`、`MaxOutputTokens` | 不发送（`Translation` 模式：`0.7`、`0.6`、`2048`） | 配置了或由 `Translation` 默认值提供时才随请求发送 |
+| `Temperature`、`TopP`、`MaxOutputTokens` | `0.7`、`0.6`、`2048` | 不配置时取 Hy-MT3 官方推荐值；配置了以配置为准 |
 | `TopK` | 不发送 | 不是 OpenAI 标准字段：llama.cpp / vLLM / mlx-lm 认得，严格校验的服务（如 OpenAI 官方）会返回 400。只在配置时发送 |
 
 ### 专用翻译模型（Hy-MT3）
 
 ```json
-{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx", "PromptMode": "Translation" } } }
+{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } } }
 ```
 
 - 先在端点上部署该模型，并确认它出现在所配置端点自己的 `GET /v1/models` 里（主机和端口都要一致——同一台机器另一个端口上的模型不算）；在此之前所有 AI 操作都会以可见的 404 失败。
-- `Translation` 模式下每次请求只带一条词条、一个目标语种，按 [Hy-MT3 模型卡](https://huggingface.co/tencent/Hy-MT3-7B)里的 Default / Terminology / Personalization 模板组织：上下文、占位符、HTML 标签、最大长度与术语规则写成编号的翻译任务，目标语言写全称（"Traditional Chinese"，而不是 `zh-TW`）。回复即译文（会剥掉 `<think>` 块与代码围栏）。违反阻断级规则的译文会重新生成一次，仍不合格就以「待复核」入库。
+- 翻译固定走专用翻译模型的官方指令模板：每次请求只带一条词条、一个目标语种，按 [Hy-MT3 模型卡](https://huggingface.co/tencent/Hy-MT3-7B)里的 Default / Terminology / Personalization / Structured Data 2（背景信息）模板组织——上下文、占位符、HTML 标签、最大长度与术语规则写成编号的翻译任务，目标语言写全称（"Traditional Chinese"，而不是 `zh-TW`）。回复即译文（会剥掉 `<think>` 块与代码围栏）。违反阻断级规则的译文会重新生成一次，仍不合格就以「待复核」入库。
+- 没有「通用对话模型 + JSON 批量」模式：专用翻译模型不遵循格式指令，多余的指令会被当成待翻译文本，因此提示词形态与模型类型绑定，不提供开关。
 - 吞吐：一次操作会发出 `词条数 × 语种数` 次请求，同一时刻最多 `MaxConcurrency` 个——200 条词条补 3 个语种就是 600 次请求。只有服务端真的并行处理请求时才值得调大 `MaxConcurrency`。
-- 模型卡对 7B 的采样建议是 `temperature 0.7、top_p 0.6、top_k 20、repetition_penalty 1.05`：前两项是 `Translation` 模式的默认值；服务端接受 `top_k` 时可把 `TopK` 设为 `20`；`repetition_penalty` 不是 OpenAI 字段，请在服务端按模型的默认生成参数配置。
+- 模型卡对 7B 的采样建议是 `temperature 0.7、top_p 0.6、top_k 20、repetition_penalty 1.05`：前两项是默认值；服务端接受 `top_k` 时可把 `TopK` 设为 `20`；`repetition_penalty` 不是 OpenAI 字段，请在服务端按模型的默认生成参数配置。
+
+## MCP（AI IDE 直连）
+
+站点在 `/mcp` 暴露 MCP 端点（HTTP transport），让 AI IDE 直接建词条、查词条。工具：`list_entries`、`get_entry`、`upsert_entry`。
+
+- 鉴权复用**项目写密钥**：客户端必须带 `X-Lingua-Key` 请求头，且每个工具都带 `project` 参数——缺密钥或密钥与项目不匹配一律拒绝，所以一把密钥只能操作它自己的项目。密钥在管理后台「接入密钥」面板查看或重置。
+- IDE 配置示例：
+
+```json
+{
+  "mcpServers": {
+    "masa-lingua": {
+      "url": "http://<host>:62641/mcp",
+      "headers": { "X-Lingua-Key": "lingua_sk_<项目写密钥>" }
+    }
+  }
+}
+```
+
+- `upsert_entry` 落库前先查键路径冲突，有冲突直接拒绝；它不改动任何已有译文。
+- `/mcp` 排除在响应压缩之外（流式响应不能被缓冲）。
 
 ## 访问模型
 
 - 机器**读**端点（`/i18n/*`、manifest、术语库、SSE）匿名且 CORS 全开（`Access-Control-Allow-Origin: *`，暴露 `ETag`）。请部署在受控网段；发布产物公开是设计决定。
-- **写**端点独立控制：项目创建/删除与导入靠网段管控（端口不要对公网开放），缺词上报要求项目写密钥、是唯一带鉴权的机器端点。
+- **写**端点独立控制：项目创建/删除与导入靠网段管控（端口不要对公网开放）；缺词上报与 MCP 工具要求项目写密钥。
 - 管理后台（`/`、`/glossary`、`/import-export`）强制 SSO 登录——与机器端点是两套体系。
 
 ## CI/CD 拓扑

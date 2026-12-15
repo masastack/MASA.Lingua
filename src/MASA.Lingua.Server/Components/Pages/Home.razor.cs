@@ -116,9 +116,32 @@ public partial class Home
     private int _pageIndex; // 0 起始；渲染时按 totalPages 截断，越界不会显示空页
     private int _pageSize = 20;
 
-    private void ResetPage() => _pageIndex = 0;
+    private void ResetPage()
+    {
+        _pageIndex = 0;
+        ClearJustSaved();
+    }
 
-    private void GoToPage(int page) => _pageIndex = Math.Max(0, page);
+    private void GoToPage(int page)
+    {
+        _pageIndex = Math.Max(0, page);
+        ClearJustSaved();
+    }
+
+    /// <summary>
+    /// 本次会话刚刚保存的词条：矩阵里临时置顶 + 高亮（「刚保存」标签），直到用户下一次筛选 / 翻页 / 切项目。
+    /// 只记 Id——它对应的词条实例会随保存、AI 写回而更换，页面任何时候都按 Id 现取。
+    /// </summary>
+    private Guid? _justSavedEntryId;
+
+    /// <summary>刚保存的词条还没有滚动进视野：等它真正渲染出来之后（OnAfterRenderAsync）再滚，滚动只做一次。</summary>
+    private Guid? _pendingScrollEntryId;
+
+    /// <summary>
+    /// 去掉「刚保存」的置顶与高亮。用户一旦自己动了筛选或翻页，就是在按自己的意思看列表，
+    /// 这时再把一行强行钉在最上面只会挡路。
+    /// </summary>
+    private void ClearJustSaved() => _justSavedEntryId = null;
     // 状态提示（_statusText / _statusIsError / _statusMessage / ShowStatusError）来自 LinguaPageBase：
     // 给 _statusMessage 赋值 = 普通提示；失败信息用 ShowStatusError。
 
@@ -288,13 +311,11 @@ public partial class Home
     private void RebuildFilter()
     {
         IEnumerable<TranslationEntry> query = _scopeEntries;
-        if (_selectedNamespaceCode == NamespaceSelect.RootValue)
+        // 只在真的选了命名空间时才套谓词：没有筛选时 query 保持与 _scopeEntries 同一引用，
+        // 下面那行就不必再拷一份列表，RefreshFilteredIssues 也能走「报告就是全量问题」的快路径。
+        if (!string.IsNullOrWhiteSpace(_selectedNamespaceCode))
         {
-            query = query.Where(e => string.IsNullOrEmpty(e.NamespaceCode));
-        }
-        else if (!string.IsNullOrWhiteSpace(_selectedNamespaceCode))
-        {
-            query = query.Where(e => e.NamespaceCode == _selectedNamespaceCode);
+            query = query.Where(MatchesNamespaceFilter);
         }
 
         if (!string.IsNullOrWhiteSpace(_searchKeyword))
@@ -311,6 +332,55 @@ public partial class Home
 
         _filteredEntries = ReferenceEquals(query, _scopeEntries) ? _scopeEntries : query.ToList();
         RefreshFilteredIssues();
+    }
+
+    /// <summary>
+    /// 命名空间筛选的命中口径（筛选与「保存后解除遮挡」共用一份，避免两处各写一遍而口径漂移）：
+    /// 空串 = 全部，<see cref="NamespaceSelect.RootValue"/> = 项目根，其余 = 命名空间编码。
+    /// </summary>
+    private bool MatchesNamespaceFilter(TranslationEntry entry) =>
+        _selectedNamespaceCode == NamespaceSelect.RootValue
+            ? string.IsNullOrEmpty(entry.NamespaceCode)
+            : string.IsNullOrWhiteSpace(_selectedNamespaceCode) || entry.NamespaceCode == _selectedNamespaceCode;
+
+    /// <summary>
+    /// 保存后如果当前筛选会把刚保存的词条挡在列表外，就解除挡住它的那几项，并返回一句说明（null = 筛选没动过）。
+    /// <para>
+    /// 「保存完看不到」比「筛选被改掉」糟糕得多：用户会以为没保存成功，转头再去搜一遍。
+    /// 所以宁可动筛选，也要让刚保存的词条出现在列表里——但必须把改了什么说清楚，不能静默改。
+    /// </para>
+    /// </summary>
+    private string? RelaxFiltersHiding(TranslationEntry saved)
+    {
+        var relaxed = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_searchKeyword) && !EntryMatrix.MatchesSearch(saved, _searchKeyword))
+        {
+            relaxed.Add($"搜索词「{_searchKeyword}」");
+            _searchKeyword = "";
+        }
+
+        if (!MatchesNamespaceFilter(saved))
+        {
+            relaxed.Add(_selectedNamespaceCode == NamespaceSelect.RootValue
+                ? "命名空间筛选「（项目根）」"
+                : $"命名空间筛选「{_selectedNamespaceCode}」");
+            _selectedNamespaceCode = "";
+        }
+
+        if (_onlyNeedsReview && !EntryMatrix.HasNeedsReview(saved))
+        {
+            relaxed.Add("「仅待复核」筛选");
+            _onlyNeedsReview = false;
+        }
+
+        if (relaxed.Count == 0)
+        {
+            return null;
+        }
+
+        RebuildFilter();
+        return $"为显示它已清除{string.Join("、", relaxed)}";
     }
 
     /// <summary>命名空间下拉变化：回到第一页并重建筛选（报告随之收窄）。</summary>
@@ -409,6 +479,37 @@ public partial class Home
     protected override void OnDisposing() => Scope.Changed -= OnScopeChanged;
 
     /// <summary>
+    /// 刚保存的词条渲染出来之后把它滚进视野（只滚一次）。
+    /// 必须在渲染之后做：保存那一刻这一行还不在 DOM 里（挡着它的筛选刚解除、分页刚回到第一页）。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_pendingScrollEntryId is not { } entryId)
+        {
+            return;
+        }
+
+        _pendingScrollEntryId = null;
+        try
+        {
+            await JS.InvokeVoidAsync("linguaScrollIntoView", $"tr[data-entry-id='{entryId}']");
+        }
+        catch (JSDisconnectedException)
+        {
+            // 电路已断开：没有可滚动的页面，丢弃即可
+        }
+        catch (ObjectDisposedException)
+        {
+            // 同上：电路正在销毁
+        }
+        catch (JSException ex)
+        {
+            // 脚本没加载到（浏览器还在用旧页面）时不该拖垮这一页：记一条日志，词条照样已经保存
+            Logger.LogWarning(ex, "滚动到刚保存的词条失败");
+        }
+    }
+
+    /// <summary>
     /// 顶栏切换项目：先清掉上一个项目的词条与校验状态、立即显示加载骨架，
     /// 数据到位后再整体渲染——避免切换期间停留在旧项目数据上。
     /// 这是事件回调里的 fire-and-forget：异常必须在这里接住（落到状态栏 + 日志），否则会变成未观察异常静默丢失，页面永远停在加载态。
@@ -494,6 +595,8 @@ public partial class Home
         _lede = BuildLede();
         _impactCache.Clear();
         _dirtyRowIds.Clear();
+        ClearJustSaved();
+        _pendingScrollEntryId = null;
     }
 
     /// <summary>
@@ -573,12 +676,55 @@ public partial class Home
     }
 
     // ------------------------------------------------------------------
-    // 项目写密钥（缺词上报鉴权）
+    // 项目写密钥（缺词上报鉴权 + MCP 工具鉴权，共用 X-Lingua-Key）
     // ------------------------------------------------------------------
 
     private bool _revealWriteKey;
 
     private void RevealWriteKey() => _revealWriteKey = !_revealWriteKey;
+
+    /// <summary>
+    /// MCP 端点地址：当前站点根 + <c>/mcp</c>（站点挂在子路径下时 <see cref="NavigationManager.BaseUri"/> 已含该前缀）。
+    /// </summary>
+    private string McpEndpointUrl => $"{Nav.BaseUri.TrimEnd('/')}/mcp";
+
+    /// <summary>
+    /// 给 AI IDE 的 MCP 客户端配置片段。密钥未点「显示」时用占位符：配置片段常驻在页面上，
+    /// 明文密钥不该在用户没要求时自己露出来（与「复制」按钮要点过「显示」才可用的口径一致）。
+    /// </summary>
+    private string McpConfigJson
+    {
+        get
+        {
+            var key = _revealWriteKey && CurrentProject?.WriteKey is { Length: > 0 } revealed
+                ? revealed
+                : "lingua_sk_<项目写密钥>";
+            return $$"""
+                {
+                  "mcpServers": {
+                    "masa-lingua": {
+                      "url": "{{McpEndpointUrl}}",
+                      "headers": { "{{WriteKeys.HeaderName}}": "{{key}}" }
+                    }
+                  }
+                }
+                """;
+        }
+    }
+
+    private async Task CopyMcpConfigAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", McpConfigJson);
+            _statusMessage = "MCP 配置已复制到剪贴板。";
+            _statusIsError = false;
+        }
+        catch (JSException)
+        {
+            ShowStatusError("复制失败：浏览器未授权剪贴板或页面失去焦点。请点「显示」后手动选中配置复制。");
+        }
+    }
 
     private async Task CopyWriteKey()
     {
@@ -1099,10 +1245,15 @@ public partial class Home
         }
         else
         {
-            // 上下文只影响搜索命中与 AI 提示，不影响校验结果：不用重校验，刷新一下筛选即可
-            RebuildFilter();
+            // 上下文变更会把已有的 AI 译文打回待复核，译文状态变了：必须重校验这一条，不能只刷新筛选
+            RecheckEntries([saved]);
         }
-        _statusMessage = $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束，将随下次翻译与检查生效。";
+
+        var flagged = saved.Translations.Count(
+            t => t.Status is TranslationStatus.NeedsReview && t.ReviewComment == TranslationReviewComments.StaleContext);
+        _statusMessage = flagged > 0
+            ? $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束；{flagged} 条 AI 译文已标为待复核，请重新确认。"
+            : $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束，将随下次 AI 翻译生效。";
     }
 
     // ---- 编辑抽屉：一次改一条词条的各语种译文与上下文（含换行的译文只能在这里改） ----
@@ -1210,8 +1361,15 @@ public partial class Home
                 parts.Add("上下文与约束");
             }
 
-            _statusMessage = $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}"
-                + (edit.Translations.Count > 0 ? "，发布后将更新至静态 JSON 文件。" : "，将随下次翻译与检查生效。");
+            var flagged = edit.Context is null
+                ? 0
+                : saved.Translations.Count(
+                    t => t.Status is TranslationStatus.NeedsReview && t.ReviewComment == TranslationReviewComments.StaleContext);
+
+            _statusMessage = flagged > 0
+                ? $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}；{flagged} 条 AI 译文已标为待复核，请重新确认。"
+                : $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}"
+                  + (edit.Translations.Count > 0 ? "，发布后将更新至静态 JSON 文件。" : "，将随下次 AI 翻译生效。");
         }
         catch (Exception ex)
         {
@@ -1298,6 +1456,10 @@ public partial class Home
         var savedNamespace = _newNs?.Trim() ?? "";
         var savedKey = _newKey.Trim();
 
+        // 保存前先记下这条词条是否已存在：保存后提示「已更新」而不是「已保存」（命名空间与 Key 不区分大小写）
+        var existed = _scopeEntries.Any(e =>
+            LinguaKeys.EntryComparer.Equals((e.NamespaceCode, e.Key), (savedNamespace, savedKey)));
+
         // 键路径冲突预检：根裸 key 与同名命名空间、点分 key 与「命名空间 + key」会撞同一个发布 JSON 位置，
         // 嵌套发布文件里只能留下一侧。项目发布策略默认阻断这类冲突（共享命名空间会影响所有继承它的项目，一律不放行），
         // 此时直接在新增入口拦下并说明原因，而不是让维护者保存成功后才在发布门禁处撞墙。
@@ -1342,12 +1504,26 @@ public partial class Home
         AddEntryInPlace(saved);
         RecheckEntries([saved]);
 
-        // 跳到新词条所在页；词条按「命名空间 + Key」排序，按索引换算页码
-        var index = _filteredEntries.FindIndex(e =>
-            LinguaKeys.EntryComparer.Equals((e.NamespaceCode, e.Key), (savedNamespace, savedKey)));
-        _pageIndex = index >= 0 ? index / _pageSize : 0;
-        _statusMessage = "词条已保存，可点击「AI 批量补全」自动生成其他语种翻译。" + (conflictNote is null ? "" : conflictNote);
+        // 保存完必须看得见：挡着它的筛选（搜索词 / 命名空间 / 仅待复核）就地解除，并说明改了什么
+        var relaxedNote = RelaxFiltersHiding(saved);
+
+        // 置顶 + 高亮 + 滚动进视野：按字母序它可能落在第几页，保存完还得翻页找
+        _justSavedEntryId = saved.Id;
+        _pendingScrollEntryId = saved.Id;
+        _pageIndex = 0;
+
+        var message = $"{(existed ? "已更新" : "已保存")} [{EntryDisplayKey(saved)}]";
+        if (relaxedNote is not null)
+        {
+            message += $"；{relaxedNote}";
+        }
+
+        message += "。可点击「AI 批量补全」自动生成其他语种翻译。" + (conflictNote is null ? "" : conflictNote);
+        Toasts.Success(message, SaveFeedbackLifetimeMs);
     }
+
+    /// <summary>保存成功的提示要多停一会儿：它可能带着「为显示它已清除搜索词…」这类需要读一眼的说明。</summary>
+    private const int SaveFeedbackLifetimeMs = 6000;
 
     private async Task OnRunCheckClickedAsync()
     {
@@ -1364,6 +1540,7 @@ public partial class Home
         _selectedNamespaceCode = dot > 0 ? issue.EntryKey[..dot] : "";
         _searchKeyword = dot > 0 ? issue.EntryKey[(dot + 1)..] : issue.EntryKey;
         _pageIndex = 0; // 筛选已收窄，回到第一页即可看到目标词条
+        ClearJustSaved(); // 用户在按报告定位词条，别把刚保存的那行钉在前面挡路
         _view = MatrixView.Entries;
         RebuildFilter();
     }

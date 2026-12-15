@@ -16,7 +16,10 @@ public sealed class ToastService(IPopupService? popup = null)
     private const int SuccessLifetimeMs = 3000;
     private const int ErrorLifetimeMs = 6000;
 
-    public void Success(string text) => Show(text, AlertTypes.Success, SuccessLifetimeMs, closeable: false);
+    public void Success(string text) => Success(text, SuccessLifetimeMs);
+
+    /// <summary>需要用户多读一眼的成功提示（例如「草稿尚未发布」）：指定停留时长，语义与默认重载一致。</summary>
+    public void Success(string text, int timeoutMs) => Show(text, AlertTypes.Success, timeoutMs, closeable: false);
 
     public void Error(string text) => Show(text, AlertTypes.Error, ErrorLifetimeMs, closeable: true);
 
