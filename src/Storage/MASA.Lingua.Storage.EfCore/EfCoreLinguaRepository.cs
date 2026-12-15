@@ -532,6 +532,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 .Include(e => e.Translations)
                 .FirstOrDefaultAsync(e => e.NamespaceId == ns.Id && e.Key.ToLower() == LinguaKeys.Fold(key), ct);
         var sourceChange = SourceChange.None;
+        var contextChange = ContextChange.None;
         if (entry is null)
         {
             entry = new TranslationEntry
@@ -555,6 +556,10 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
             if (context is not null)
             {
+                // 上下文说明是 AI 翻译的约束：改了它，基于旧上下文生成的 AI 译文就得重新确认
+                contextChange = string.Equals(entry.Context ?? string.Empty, context, StringComparison.Ordinal)
+                    ? ContextChange.None
+                    : ContextChange.EntryChanged;
                 entry.Context = context;
             }
             if (maxLength.HasValue)
@@ -572,7 +577,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
 
         await ApplyTranslationsAsync(
             entry, sourceCulture, sourceChange, translations, status, acknowledgeIssues,
-            LoadGlossaryAsync, val => db.TranslationValues.Add(val));
+            LoadGlossaryAsync, val => db.TranslationValues.Add(val), contextChange);
 
         await SaveAsync(db, ct);
         await transaction.CommitAsync(ct);
@@ -667,6 +672,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             var ns = namespaces[nsCode];
             var known = entriesByNamespace[nsCode];
             var sourceChange = SourceChange.None;
+            var contextChange = ContextChange.None;
             if (!known.TryGetValue(item.Key, out var entry))
             {
                 entry = new TranslationEntry
@@ -675,7 +681,6 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                     Namespace = ns,
                     Key = item.Key,
                     SourceText = item.SourceText,
-                    Context = item.Context,
                     MaxLength = item.MaxLength
                 };
                 db.TranslationEntries.Add(entry);
@@ -689,19 +694,22 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                     sourceChange = ClassifySourceChange(entry.SourceText, item.SourceText);
                     entry.SourceText = item.SourceText;
                 }
-                if (item.Context is not null)
-                {
-                    entry.Context = item.Context;
-                }
                 if (item.MaxLength.HasValue)
                 {
                     entry.MaxLength = item.MaxLength;
                 }
             }
 
+            // 批量写回**不改**词条上下文（见 TranslationUpsertBatchItem）：只比对本次译文是基于哪个上下文生成的，
+            // 不一致说明翻译期间上下文被改过——管理员的新约束不会被覆盖回去，本次译文只能进待复核。
+            if (!string.Equals(item.ContextUsed ?? string.Empty, entry.Context ?? string.Empty, StringComparison.Ordinal))
+            {
+                contextChange = ContextChange.TranslationStale;
+            }
+
             await ApplyTranslationsAsync(
                 entry, sourceCulture, sourceChange, item.Translations, item.Status, item.AcknowledgeIssues,
-                LoadGlossaryAsync, val => db.TranslationValues.Add(val));
+                LoadGlossaryAsync, val => db.TranslationValues.Add(val), contextChange);
             saved.Add(entry);
         }
 
@@ -726,7 +734,8 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         TranslationStatus? status,
         bool acknowledgeIssues,
         Func<Task<IReadOnlyList<GlossaryTerm>>> loadGlossary,
-        Action<TranslationValue> addValue)
+        Action<TranslationValue> addValue,
+        ContextChange contextChange = ContextChange.None)
     {
         var currentHash = SourceTextHasher.Compute(entry.SourceText);
         var providedCultures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -745,7 +754,13 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
 
                 var intended = status ?? TranslationStatus.Approved;
                 string? reviewComment = null;
-                if (!acknowledgeIssues &&
+                if (contextChange == ContextChange.TranslationStale)
+                {
+                    // 本次译文是基于另一版上下文生成的：它没有遵守当前上下文里的约束，只能进待复核
+                    intended = TranslationStatus.NeedsReview;
+                    reviewComment = StaleContextComment;
+                }
+                else if (!acknowledgeIssues &&
                     intended is TranslationStatus.Approved or TranslationStatus.AiTranslated &&
                     sourceKnown &&
                     !string.IsNullOrWhiteSpace(text) &&
@@ -797,6 +812,11 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 // 先写了其它语种、默认语种文案后到：其它语种译文没有可比对的旧源文案，只对齐基线，不标待复核
                 RebaselineTranslations(entry, sourceCulture, currentHash, providedCultures);
                 break;
+        }
+
+        if (contextChange == ContextChange.EntryChanged)
+        {
+            MarkStaleContextTranslations(entry, sourceCulture, providedCultures);
         }
     }
 
@@ -878,6 +898,46 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         }
 
         return marked;
+    }
+
+    /// <summary>
+    /// 上下文说明变更后：其它语种里「AI 已译」的译文一律置为「待复核」——它们是在旧上下文下生成的，
+    /// 没有遵守当前上下文里的约束。人工已审核的译文不动（默认已认可），草稿与待复核也不动。
+    /// </summary>
+    private static int MarkStaleContextTranslations(
+        TranslationEntry entry,
+        string sourceCulture,
+        ISet<string>? skipCultures = null)
+    {
+        var marked = 0;
+        foreach (var tr in entry.Translations)
+        {
+            if (string.Equals(tr.Culture, sourceCulture, StringComparison.OrdinalIgnoreCase) ||
+                (skipCultures?.Contains(tr.Culture) ?? false) ||
+                tr.Status is not TranslationStatus.AiTranslated)
+            {
+                continue;
+            }
+
+            tr.Status = TranslationStatus.NeedsReview;
+            tr.ReviewComment = StaleContextComment;
+            marked++;
+        }
+
+        return marked;
+    }
+
+    /// <summary>本次写入与词条上下文说明的关系：决定哪些译文需要重新确认。</summary>
+    private enum ContextChange
+    {
+        /// <summary>上下文没变。</summary>
+        None,
+
+        /// <summary>本次调用改写了词条上下文：已有的 AI 译文打回待复核。</summary>
+        EntryChanged,
+
+        /// <summary>本次提交的译文是基于另一版上下文生成的（翻译期间上下文被改过）：本次译文进待复核。</summary>
+        TranslationStale
     }
 
     /// <summary>写入前后词条源文案的变化类型：决定其它语种的译文是被标「待复核」，还是只对齐源文案基线。</summary>
@@ -971,7 +1031,10 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
     }
 
     /// <summary>源文案变更导致译文被置为待复核时写入的备注。</summary>
-    public const string StaleSourceComment = "源文案已变更，请重新确认译文";
+    public const string StaleSourceComment = TranslationReviewComments.StaleSource;
+
+    /// <summary>上下文说明变更导致译文被置为待复核时写入的备注。</summary>
+    public const string StaleContextComment = TranslationReviewComments.StaleContext;
 
     public async Task<JsonImportResult> ImportJsonBundleAsync(
         string projectCode,
@@ -1431,6 +1494,94 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         var related = await LoadPathRelatedEntriesAsync(db, projectId, sharedCodes, [(namespaceCode, key)], ct);
         var conflict = new KeyPathIndex(related).FindConflict(namespaceCode, key);
         return conflict is null ? [] : [PublishChecker.DescribeConflict(conflict)];
+    }
+
+    public async Task<IReadOnlyList<EntryQueryResult>> QueryEntriesAsync(
+        string projectCode,
+        string? namespaceCode = null,
+        string? key = null,
+        string? keyword = null,
+        int limit = 200,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+
+        var shared = string.Equals(projectCode, "__shared__", StringComparison.OrdinalIgnoreCase);
+        Guid? projectId = null;
+        if (!shared)
+        {
+            projectId = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Code == projectCode)
+                .Select(p => (Guid?)p.Id)
+                .FirstOrDefaultAsync(ct);
+            if (projectId is null)
+            {
+                return [];
+            }
+        }
+
+        // 命名空间量很小，先整体读出再按编码过滤（忽略大小写，与词条身份口径一致）
+        var namespaces = await db.TranslationNamespaces
+            .AsNoTracking()
+            .Where(n => shared ? n.IsShared : n.ProjectId == projectId)
+            .Select(n => new { n.Id, n.Code })
+            .ToListAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(namespaceCode))
+        {
+            var fold = LinguaKeys.Fold(namespaceCode.Trim());
+            namespaces = namespaces.Where(n => n.Code.ToLower() == fold).ToList();
+        }
+
+        if (namespaces.Count == 0)
+        {
+            return [];
+        }
+
+        var namespaceIds = namespaces.Select(n => n.Id).ToList();
+        var entries = db.TranslationEntries
+            .AsNoTracking()
+            .Include(e => e.Translations)
+            .Where(e => namespaceIds.Contains(e.NamespaceId));
+
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            var keyFold = LinguaKeys.Fold(key.Trim());
+            entries = entries.Where(e => e.Key.ToLower() == keyFold);
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            // 关键字命中 Key、源文案、上下文或任一译文：全部在数据库里过滤，不把整棵词条树拉进内存
+            var pattern = $"%{keyword.Trim()}%";
+            entries = entries.Where(e =>
+                EF.Functions.ILike(e.Key, pattern) ||
+                EF.Functions.ILike(e.SourceText, pattern) ||
+                (e.Context != null && EF.Functions.ILike(e.Context, pattern)) ||
+                e.Translations.Any(t => EF.Functions.ILike(t.Text, pattern)));
+        }
+
+        var rows = await entries
+            .OrderBy(e => e.Key)
+            .Take(Math.Max(1, limit))
+            .ToListAsync(ct);
+
+        var codeById = namespaces.ToDictionary(n => n.Id, n => n.Code);
+        return rows
+            .Select(e => new EntryQueryResult(
+                codeById[e.NamespaceId],
+                e.Key,
+                e.SourceText,
+                e.Context,
+                e.MaxLength,
+                e.Translations
+                    .OrderBy(t => t.Culture, StringComparer.OrdinalIgnoreCase)
+                    .Select(t => new EntryTranslationResult(t.Culture, t.Text, t.Status, t.ReviewComment))
+                    .ToList()))
+            .OrderBy(r => r.Namespace, LinguaKeys.Comparer)
+            .ThenBy(r => r.Key, LinguaKeys.Comparer)
+            .ToList();
     }
 
     /// <summary>首段个数不超过该值时，按首段逐个精确查询；超过时一次性加载涉及命名空间的全部 Key（比几十次往返更快）。</summary>

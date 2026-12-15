@@ -157,14 +157,16 @@ public sealed class EntryAiTranslator(
                 needsReview++;
             }
 
+            // 批量写回不改上下文，只声明「本次译文是基于哪个上下文生成的」：
+            // 翻译期间管理员改了上下文时，仓储会据此把这条译文降为待复核，而不是把新上下文覆盖回旧值。
             var item = new TranslationUpsertBatchItem(
                 entry.NamespaceCode,
                 entry.Key,
                 entry.SourceText,
-                entry.Context,
                 entry.MaxLength,
                 new Dictionary<string, string> { [res.TargetCulture] = res.TranslatedText },
-                blocking ? TranslationStatus.NeedsReview : TranslationStatus.AiTranslated);
+                blocking ? TranslationStatus.NeedsReview : TranslationStatus.AiTranslated,
+                ContextUsed: entry.Context);
 
             if (!byScope.TryGetValue(targetScope, out var batch))
             {

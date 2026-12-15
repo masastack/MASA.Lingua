@@ -50,7 +50,6 @@
 
         @{
             var ai = AiOptions.Value;
-            var perItem = ai.PromptMode == MASA.Lingua.AI.AiPromptMode.Translation;
         }
         @* AI 状态：常态只是一个文字入口（不抢注意力），点开才给说明。
            <lg 把文字收成纯图标——顶栏放不下时，项目 / 应用切换器比这行文字重要得多；
@@ -66,13 +65,10 @@
                 <MCard Outlined Width="360">
                     <MCardTitle Class="text-subtitle-1">AI 翻译已启用</MCardTitle>
                     <MCardText Class="text-body-2">
-                        @(perItem ? "专用翻译模型" : "模型") <code>@ai.ModelId</code>，服务 <code>@AiEndpointLabel(ai)</code>。「AI 批量补全」与词条行「操作」列里的「AI 补全 N 项 / AI 重新翻译」都会调用它：
-                        按命中的术语注入提示词，违反术语库或占位符规则的译文会自动修复一次，仍不合格的标为「待复核」。
+                        专用翻译模型 <code>@ai.ModelId</code>，服务 <code>@AiEndpointLabel(ai)</code>。「AI 批量补全」与词条行「操作」列里的「AI 补全 N 项 / AI 重新翻译」都会调用它：
+                        按命中的术语与词条上下文注入提示词，违反术语库或占位符规则的译文会自动修复一次，仍不合格的标为「待复核」。
                         调用失败会直接显示原因，不会写入任何译文。
-                        @if (perItem)
-                        {
-                            <div class="mt-2">逐条翻译：每条词条、每个语种各发一次请求，词条很多时耗时更长。</div>
-                        }
+                        <div class="mt-2">逐条翻译：每条词条、每个语种各发一次请求，词条很多时耗时更长。</div>
                     </MCardText>
                 </MCard>
             </ChildContent>

@@ -6,6 +6,7 @@
 @inject StaticBundlePublisher Publisher
 @inject AdoptionTracker Adoption
 @inject WorkspaceScope Scope
+@inject ToastService Toasts
 
 <PageTitle>导入与发布 · MASA.Lingua</PageTitle>
 
@@ -379,21 +380,6 @@ else
                                 @(_pendingFiles.Count > 1 ? $"解析并导入 {_pendingFiles.Count} 个文件" : "解析并导入")
                             </MButton>
                         </div>
-
-                        @if (_importOutcomes.Count > 0)
-                        {
-                            @if (_importOutcomes.Count > 1)
-                            {
-                                <div class="text-caption text--secondary" Role="status">
-                                    已按顺序导入 @_importOutcomes.Count 个文件：@string.Join(" → ", _importOutcomes.Select(o => o.Result.Culture))
-                                </div>
-                            }
-                            @foreach (var outcome in _importOutcomes)
-                            {
-                                <ImportResultPanel @key="outcome" Result="outcome.Result"
-                                                   Heading="@(_importOutcomes.Count > 1 ? $"{outcome.Name} → {outcome.Result.Culture}" : null)" />
-                            }
-                        }
                     </form>
                 </MCardText>
             </MCard>

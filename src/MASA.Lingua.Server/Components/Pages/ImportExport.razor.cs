@@ -29,9 +29,6 @@ public partial class ImportExport
 
     // _isLoading（加载骨架标记）来自 LinguaPageBase。
 
-    /// <summary>已导入完成的结果（按导入顺序）：单文件 / 粘贴导入只有一份，多文件导入每个文件一份。</summary>
-    private List<ImportOutcome> _importOutcomes = [];
-
     private bool _publishAfterImport;
 
     /// <summary>一份已导入完成的结果：展示名（文件名或「粘贴」）+ 服务端返回。</summary>
@@ -117,7 +114,7 @@ public partial class ImportExport
     private void ClosePolicyDrawer() => _policyDrawer = false;
 
     /// <summary>
-    /// 顶栏切换项目：先清掉上一个项目的导入结果与发布状态、立即显示加载骨架，
+    /// 顶栏切换项目：先清掉上一个项目的发布状态、立即显示加载骨架，
     /// 数据到位后一次性渲染新项目内容——避免切换期间长时间停留在旧数据上。
     /// fire-and-forget 的事件回调：异常在这里接住并落到状态栏，否则会变成未观察异常静默丢失、页面停在加载态。
     /// </summary>
@@ -128,7 +125,6 @@ public partial class ImportExport
             return;
         }
 
-        _importOutcomes = [];
         _statusMessage = null;
         ClearFiles();
         _forcePublish = false;
@@ -256,7 +252,6 @@ public partial class ImportExport
 
         _pendingFiles.Clear();
         _pendingFiles.AddRange(loaded);
-        _importOutcomes = [];
         _statusMessage = null;
     }
 
@@ -269,7 +264,6 @@ public partial class ImportExport
         }
 
         _importCulture = culture;
-        _importOutcomes = [];
         _statusMessage = null;
     }
 
@@ -290,7 +284,6 @@ public partial class ImportExport
         }
 
         _importDefaultCulture = culture;
-        _importOutcomes = [];
         _statusMessage = null;
     }
 
@@ -303,7 +296,6 @@ public partial class ImportExport
         }
 
         file.Culture = culture;
-        _importOutcomes = [];
         _statusMessage = null;
     }
 
@@ -420,10 +412,10 @@ public partial class ImportExport
 
         _isBusy = true;
         _statusMessage = null;
-        _importOutcomes = [];
         var outcomes = new List<ImportOutcome>();
         var allImported = false;
         var shouldReload = false;
+        var published = false;
         try
         {
             // 默认语种只随第一份内容提交：之后项目已经有词条，服务端会把相同值当空操作，也没必要再带。
@@ -458,7 +450,6 @@ public partial class ImportExport
                 ShowStatusError(ImportFailureMessage(jobs, outcomes.Count, $"不是合法的 JSON：{ex.Message}"));
             }
 
-            _importOutcomes = outcomes;
             if (outcomes.Count == 0 && !shouldReload)
             {
                 return; // 第一份就失败：服务端零写入，页面状态保持原样供修改后重试
@@ -487,6 +478,7 @@ public partial class ImportExport
                     await Publisher.PublishProjectAsync(
                         project.Code,
                         outcomes.Count == 1 ? $"导入 {cultures}.json 后发布" : $"导入 {cultures} 共 {outcomes.Count} 个文件后发布");
+                    published = true;
                 }
                 catch (PublishBlockedException ex)
                 {
@@ -502,10 +494,75 @@ public partial class ImportExport
 
             _previewLoaded = false;
             await ReloadAsync(resetCultures: false);
+
+            // 结果提示放在刷新之后：Toast 是右下角浮层，不会被页面重渲染顶掉。
+            // 中途失败（只导入了前几个文件）不报「导入完成」，顶部状态栏已经说明了哪个文件没导入。
+            if (allImported)
+            {
+                AnnounceImport(outcomes, published);
+            }
         }
         finally
         {
             _isBusy = false;
+        }
+    }
+
+    /// <summary>「草稿尚未发布」这类需要用户多读一眼的提示停留时长（毫秒）。</summary>
+    private const int UnpublishedToastLifetimeMs = 6000;
+
+    /// <summary>
+    /// 导入成功的结果提示：右下角一行 Toast，自动消失，不在表单下方留常驻面板。
+    /// <para>
+    /// 明确区分「已发布上线」与「草稿尚未发布」：导入只写草稿，分发端点只对外提供已发布产物，
+    /// 不说清楚会让用户以为导入完业务端就已经生效。
+    /// </para>
+    /// </summary>
+    private void AnnounceImport(IReadOnlyList<ImportOutcome> outcomes, bool published)
+    {
+        if (outcomes.Count == 0)
+        {
+            return;
+        }
+
+        var added = outcomes.Sum(o => o.Result.AddedEntries);
+        var updated = outcomes.Sum(o => o.Result.UpdatedTranslations);
+        var text = published
+            ? $"导入完成：新增 {added} 条，更新 {updated} 条译文，已发布上线。"
+            : $"导入完成：新增 {added} 条，更新 {updated} 条译文。草稿尚未发布，点右上角「发布」后才对业务端生效。";
+
+        // 只在计数 > 0 时追加最关键的一句，明细留给「发布前检查」
+        var pathConflicts = outcomes.Sum(o => o.Result.PathConflictCount);
+        if (pathConflicts > 0)
+        {
+            text += $"另有 {pathConflicts} 处键路径冲突，详见「发布前检查」。";
+        }
+
+        var caseDuplicates = outcomes.Sum(o => o.Result.CaseDuplicateCount);
+        if (caseDuplicates > 0)
+        {
+            text += $"文件内有 {caseDuplicates} 处仅大小写不同的重复词条，已合并。";
+        }
+
+        var sourceUnknown = outcomes.Sum(o => o.Result.SourceUnknownEntries);
+        if (sourceUnknown > 0)
+        {
+            text += $"{sourceUnknown} 条词条暂无源文案，校验待补。";
+        }
+
+        if (published)
+        {
+            Toasts.Success(text);
+        }
+        else
+        {
+            Toasts.Success(text, UnpublishedToastLifetimeMs);
+        }
+
+        // 默认语种变更是项目级状态变化：留在页面上（已有的错误提示优先，不覆盖）
+        if (string.IsNullOrEmpty(_statusMessage) && outcomes.Any(o => o.Result.DefaultCultureChanged))
+        {
+            _statusMessage = $"项目默认语种已设为 {outcomes[^1].Result.DefaultCulture}。";
         }
     }
 

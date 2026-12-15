@@ -72,6 +72,14 @@ builder.Services.AddScoped<WorkspaceScope>();
 // 词条矩阵的 AI 翻译编排（按语种并发 + 批量写回）：无状态，单例即可
 builder.Services.AddSingleton<EntryAiTranslator>();
 
+// MCP：AI IDE 直连建词条 / 查词条（工具见 Mcp/LinguaEntryTools.cs）。
+// 鉴权复用项目写密钥（见 McpProjectAuth），因此 /mcp 保持匿名端点、由工具自己校验请求头。
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<MASA.Lingua.Server.Mcp.McpProjectAuth>();
+builder.Services.AddMcpServer()
+    .WithHttpTransport()
+    .WithToolsFromAssembly(typeof(Program).Assembly);
+
 // 项目切换器的数据源：MASA Stack PM 项目应用清单（60s 内存缓存，避免每个电路都打 PM）。
 // 请求带超时上界：内网正常亚秒级，5s 已极宽松；部署网络到 PM/SSO「黑洞」（SYN 被丢弃无响应）时
 // 靠它把「挂起」转成可呈现、可重试的失败，而不是布局初始化永远卡住。
@@ -189,9 +197,12 @@ app.UseHttpsRedirection();
 // 压缩必须尽早进管线：晚于任何写响应头的中间件都无效。
 // 仅生产启用：开发环境 Brotli 压缩会让 dotnet-watch / Browser Link 无法注入热刷新脚本
 // （警告 "Unable to configure browser refresh script injection ... Content-Encoding: 'br'"），浏览器热刷新直接失效。
+// /mcp 排除在外：MCP 的流式 HTTP 响应不能被压缩中间件缓冲。
 if (!app.Environment.IsDevelopment())
 {
-    app.UseResponseCompression();
+    app.UseWhen(
+        ctx => !ctx.Request.Path.StartsWithSegments("/mcp"),
+        branch => branch.UseResponseCompression());
 }
 
 // 每次启动都执行 EF Core 迁移（有待执行的迁移才执行、结果写日志、失败直接终止启动，写法参照 MASA.Auth 的 MigrateDbContextAsync），
@@ -257,6 +268,9 @@ app.MapLinguaAuthEndpoints();
 
 // 映射 /i18n/{project}/{culture}.json 协商缓存端点、导入导出与缺失 Key 上报 API
 app.MapLinguaDistributionEndpoints();
+
+// MCP 端点（AI IDE 直连建词条 / 查词条）。与分发端点并列挂载，鉴权在工具内按项目写密钥校验。
+app.MapMcp("/mcp");
 
 // /i18n/* 只由分发端点提供（ETag 与 manifest 一致、记录采用情况、永远是已发布版本），不让静态文件中间件按磁盘文件直接响应。
 // 发布产物已挪到 App_Data/i18n（不对公网暴露），这条排除依然保留：即使有人把产物拷进 wwwroot，也绕不过分发端点的鉴权与统计。

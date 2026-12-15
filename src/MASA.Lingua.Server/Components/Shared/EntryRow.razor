@@ -17,7 +17,9 @@
    ③ 词条列的键名 + 标签同在一行且不换行（.lingua-key）：窄屏下标签折到下一行会把这一行撑高。
    行本身有固定高度（.lingua-matrix tbody tr），上面三处的内容都在这个高度之内。
    唯一例外：格子里的校验备注 / 待复核标记（.cell-notes）是内容，不是交互效果，仍摆在输入框下面，有它的行会更高。 *@
-<tr>
+@* data-entry-id：页面保存后按它把这一行滚动进视野（见 Home 的 OnAfterRenderAsync）。
+   class 只在刚保存时才有值：Blazor 对 null 属性值直接省略，不会渲染出空的 class=""。 *@
+<tr class="@(IsJustSaved ? "is-just-saved" : null)" data-entry-id="@Entry.Id">
     <td data-label="词条">
         @* 第一行：键名 + 标签，flex 单行不换行。标签不带 mt-1：它们和键名同行居中，上边距只会把这一行顶高。 *@
         <div class="lingua-key">
@@ -44,6 +46,11 @@
             {
                 <MChip Small Color="warning" title="由业务端运行时发现缺失后自动上报创建">自动上报</MChip>
             }
+            @* 刚保存的词条：与「共享 / 自动上报」标签同在键名行（该行 min-height 24px = chip 高，不会把这一行撑高）。 *@
+            @if (IsJustSaved)
+            {
+                <MChip Small Color="primary" title="刚刚保存的词条：临时置顶并高亮，下一次筛选或翻页后恢复按命名空间 + Key 排序">刚保存</MChip>
+            }
         </div>
         @* 第二行：上下文与约束（+ 长度上限）。每行都占着这一行的位置，高度固定，所以不会随鼠标上下跳。
            静止时只露出已填的上下文（灰色小字，像副标题）；没填的是一行空白，悬停整行或聚焦才显出虚线框和占位符，
@@ -55,7 +62,7 @@
             <input class="cell-input ctx-input"
                    value="@Entry.Context"
                    placeholder="上下文与约束（选填）"
-                   title="供 AI 翻译与规则校验参考，如按钮位置、语气限制、占位符含义"
+                   title="上下文说明（选填）：给 AI 翻译的补充说明，如词性、使用场景、语气；修改后 AI 译文会打回待复核"
                    aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
                    @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
             @if (Entry.MaxLength.HasValue)
@@ -301,6 +308,12 @@
     /// <summary>页面的「放弃全部」计数：变了就丢弃本行所有草稿并把输入框复位。</summary>
     [Parameter] public int DiscardToken { get; set; }
 
+    /// <summary>
+    /// 这一行是页面刚刚保存的词条：行上加 <c>is-just-saved</c>（高亮）并显示「刚保存」标签。
+    /// 置顶与高亮都由页面掌控（见 Home 的 <c>_justSavedEntryId</c>），本组件只负责把标记画出来。
+    /// </summary>
+    [Parameter] public bool IsJustSaved { get; set; }
+
     /// <summary>本行「有没有未保存改动」变化时通知页面（只在翻转时回调，不受键击影响）。</summary>
     [Parameter] public EventCallback<bool> OnPendingChanged { get; set; }
 
@@ -483,6 +496,7 @@
     private bool _renderedBusy;
     private AiState _renderedAi;
     private bool _renderedAnyAiBusy;
+    private bool _renderedJustSaved;
 
     protected override void OnParametersSet()
     {
@@ -531,7 +545,8 @@
                  || !ReferenceEquals(Impact, _renderedImpact)
                  || Busy != _renderedBusy
                  || Ai != _renderedAi
-                 || AnyAiBusy != _renderedAnyAiBusy;
+                 || AnyAiBusy != _renderedAnyAiBusy
+                 || IsJustSaved != _renderedJustSaved;
     }
 
     protected override bool ShouldRender() => _dirty;
@@ -550,6 +565,7 @@
         _renderedBusy = Busy;
         _renderedAi = Ai;
         _renderedAnyAiBusy = AnyAiBusy;
+        _renderedJustSaved = IsJustSaved;
     }
 
     /// <summary>备注按列表实例比较：校验结果重建时会换新列表；两边都是空列表算相同（页面对「无备注」不一定复用同一个空实例）。</summary>

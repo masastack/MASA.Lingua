@@ -6,16 +6,36 @@ namespace MASA.Lingua.Core.Abstractions;
 /// <summary>
 /// 批量写入的单条请求，字段与 <see cref="IEntryCatalog.UpsertEntryAsync"/> 的参数一一对应。
 /// <paramref name="Translations"/> 通常只含一个目标语种（AI 批量补全按语种分批调用）。
+/// <para>
+/// 批量写回**不修改**词条上下文：<paramref name="ContextUsed"/> 只声明「本次译文是基于哪个上下文生成的」，
+/// 仓储据此与词条当前上下文比对——不一致说明翻译期间上下文被改过，本次译文只能进「待复核」。
+/// </para>
 /// </summary>
 public sealed record TranslationUpsertBatchItem(
     string NamespaceCode,
     string Key,
     string SourceText,
-    string? Context,
     int? MaxLength,
     IReadOnlyDictionary<string, string> Translations,
     TranslationStatus? Status,
+    string? ContextUsed = null,
     bool AcknowledgeIssues = false);
+
+/// <summary>词条查询的轻量投影：只带展示与判断需要的信息，不带实体导航。</summary>
+public sealed record EntryQueryResult(
+    string Namespace,
+    string Key,
+    string SourceText,
+    string? Context,
+    int? MaxLength,
+    IReadOnlyList<EntryTranslationResult> Translations);
+
+/// <summary>词条查询结果里的一条译文。</summary>
+public sealed record EntryTranslationResult(
+    string Culture,
+    string Text,
+    TranslationStatus Status,
+    string? ReviewComment);
 
 /// <summary>
 /// 词条主体：词条写入（手工编辑 / JSON 导入 / 缺失词条上报）与「发布用译文图层」的构建。
@@ -103,6 +123,25 @@ public interface IEntryCatalog
         string key,
         CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>
+    /// 轻量查询词条（带各语种译文）：过滤条件为空表示不限，<paramref name="keyword"/> 命中 Key、源文案、上下文或任一译文（忽略大小写）。
+    /// 过滤在数据库里完成，最多取 <paramref name="limit"/> 条（按 Key 截取），返回前按 (命名空间, Key) 排序——
+    /// 调用方拿到满额结果时应提示「结果可能被截断，请用命名空间或关键字收窄」。
+    /// <para>
+    /// 供 MCP 工具与只读脚本使用：只取命中的词条及其译文，
+    /// 不像 <see cref="IProjectCatalog.GetProjectByCodeAsync"/> 那样把整棵词条树拉进内存。
+    /// <paramref name="projectCode"/> 传 <c>__shared__</c> 表示共享命名空间池。
+    /// </para>
+    /// </summary>
+    Task<IReadOnlyList<EntryQueryResult>> QueryEntriesAsync(
+        string projectCode,
+        string? namespaceCode = null,
+        string? key = null,
+        string? keyword = null,
+        int limit = 200,
+        CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<EntryQueryResult>>([]);
 
     /// <summary>
     /// 按优先级构建指定项目与语种的合并图层（SharedFallback -> SharedTarget -> ProjectFallback -> ProjectTarget）

@@ -2,6 +2,7 @@ using MASA.Lingua.Core.Abstractions;
 using MASA.Lingua.Core.Compilation;
 using MASA.Lingua.Core.Domain;
 using MASA.Lingua.Core.Localization;
+using MASA.Lingua.Core.Publishing;
 using MASA.Lingua.Core.Serialization;
 using MASA.Lingua.Core.Validation;
 using MASA.Lingua.Server.Services;
@@ -205,6 +206,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
 
         var entry = ns.Entries.FirstOrDefault(e => string.Equals(e.Key, key, StringComparison.OrdinalIgnoreCase));
         var sourceChange = SourceChange.None;
+        var contextChange = ContextChange.None;
         if (entry is null)
         {
             entry = new TranslationEntry
@@ -228,6 +230,10 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
             }
             if (context is not null)
             {
+                // 上下文说明是 AI 翻译的约束：改了它，基于旧上下文生成的 AI 译文就得重新确认
+                contextChange = string.Equals(entry.Context ?? string.Empty, context, StringComparison.Ordinal)
+                    ? ContextChange.None
+                    : ContextChange.EntryChanged;
                 entry.Context = context;
             }
             if (maxLength.HasValue)
@@ -236,7 +242,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
             }
         }
 
-        ApplyTranslations(entry, sourceCulture, sourceChange, translations, status, acknowledgeIssues, scopeProjectId);
+        ApplyTranslations(entry, sourceCulture, sourceChange, translations, status, acknowledgeIssues, scopeProjectId, contextChange);
         return Task.FromResult(CloneEntry(entry, ns));
     }
 
@@ -378,21 +384,102 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
         var saved = new List<TranslationEntry>();
         foreach (var item in items)
         {
-            saved.Add(UpsertEntryAsync(
+            // 批量写回不改上下文（与真实实现一致）：context 传 null = 保持原值
+            var entry = UpsertEntryAsync(
                 projectCode,
                 item.NamespaceCode,
                 item.Key,
                 item.SourceText,
-                item.Context,
+                context: null,
                 item.MaxLength,
                 item.Translations.ToDictionary(kv => kv.Key, kv => kv.Value),
                 status: item.Status,
                 acknowledgeIssues: item.AcknowledgeIssues,
-                ct: ct).GetAwaiter().GetResult());
+                ct: ct).GetAwaiter().GetResult();
+
+            // 本次译文若基于另一版上下文生成（翻译期间上下文被改过）：只能进待复核
+            if (!string.Equals(item.ContextUsed ?? string.Empty, entry.Context ?? string.Empty, StringComparison.Ordinal))
+            {
+                foreach (var culture in item.Translations.Keys)
+                {
+                    var value = entry.Translations.FirstOrDefault(
+                        t => string.Equals(t.Culture, culture, StringComparison.OrdinalIgnoreCase));
+                    if (value is not null)
+                    {
+                        value.Status = TranslationStatus.NeedsReview;
+                        value.ReviewComment = TranslationReviewComments.StaleContext;
+                    }
+                }
+            }
+
+            saved.Add(entry);
         }
 
         return Task.FromResult<IReadOnlyList<TranslationEntry>>(saved);
     }
+
+    public Task<IReadOnlyList<EntryQueryResult>> QueryEntriesAsync(
+        string projectCode,
+        string? namespaceCode = null,
+        string? key = null,
+        string? keyword = null,
+        int limit = 200,
+        CancellationToken ct = default)
+    {
+        IEnumerable<TranslationNamespace> namespaces;
+        if (string.Equals(projectCode, WorkspaceScope.Shared, StringComparison.OrdinalIgnoreCase))
+        {
+            namespaces = _sharedNamespaces;
+        }
+        else
+        {
+            var project = FindProject(projectCode);
+            if (project is null)
+            {
+                return Task.FromResult<IReadOnlyList<EntryQueryResult>>([]);
+            }
+
+            namespaces = project.Namespaces;
+        }
+
+        if (!string.IsNullOrWhiteSpace(namespaceCode))
+        {
+            var code = namespaceCode.Trim();
+            namespaces = namespaces.Where(n => string.Equals(n.Code, code, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var trimmedKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        var trimmedKeyword = string.IsNullOrWhiteSpace(keyword) ? null : keyword.Trim();
+
+        var rows = namespaces
+            .SelectMany(n => n.Entries.Select(e => (Namespace: n.Code, Entry: e)))
+            .Where(x => trimmedKey is null || string.Equals(x.Entry.Key, trimmedKey, StringComparison.OrdinalIgnoreCase))
+            .Where(x => trimmedKeyword is null || MatchesKeyword(x.Entry, trimmedKeyword))
+            .OrderBy(x => x.Entry.Key, LinguaKeys.Comparer)
+            .Take(Math.Max(1, limit))
+            .Select(x => new EntryQueryResult(
+                x.Namespace,
+                x.Entry.Key,
+                x.Entry.SourceText,
+                x.Entry.Context,
+                x.Entry.MaxLength,
+                x.Entry.Translations
+                    .OrderBy(t => t.Culture, StringComparer.OrdinalIgnoreCase)
+                    .Select(t => new EntryTranslationResult(t.Culture, t.Text, t.Status, t.ReviewComment))
+                    .ToList()))
+            .OrderBy(r => r.Namespace, LinguaKeys.Comparer)
+            .ThenBy(r => r.Key, LinguaKeys.Comparer)
+            .ToList();
+
+        return Task.FromResult<IReadOnlyList<EntryQueryResult>>(rows);
+    }
+
+    /// <summary>关键字命中 Key、源文案、上下文说明或任一译文（忽略大小写）。</summary>
+    private static bool MatchesKeyword(TranslationEntry entry, string keyword) =>
+        entry.Key.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+        entry.SourceText.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+        (entry.Context?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false) ||
+        entry.Translations.Any(t => t.Text.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 
     public Task<bool> DeleteEntryAsync(
         string projectCode, string namespaceCode, string key, CancellationToken ct = default)
@@ -429,6 +516,43 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
         }
 
         return Task.FromResult(true);
+    }
+
+    public Task<IReadOnlyList<string>> FindKeyPathConflictsAsync(
+        string projectCode,
+        string namespaceCode,
+        string key,
+        CancellationToken ct = default)
+    {
+        var ns = (namespaceCode ?? string.Empty).Trim();
+        var entryKey = (key ?? string.Empty).Trim();
+        if (JsonBundleConverter.ToPathSegments(ns, entryKey).Length == 0)
+        {
+            return Task.FromResult<IReadOnlyList<string>>([]);
+        }
+
+        IEnumerable<TranslationNamespace> namespaces;
+        if (string.Equals(projectCode, WorkspaceScope.Shared, StringComparison.OrdinalIgnoreCase))
+        {
+            namespaces = _sharedNamespaces;
+        }
+        else
+        {
+            var project = FindProject(projectCode);
+            if (project is null)
+            {
+                return Task.FromResult<IReadOnlyList<string>>([]);
+            }
+
+            namespaces = project.Namespaces.Concat(
+                _sharedNamespaces.Where(s => project.SharedNamespaceCodes.Contains(s.Code, LinguaKeys.Comparer)));
+        }
+
+        // 与真实实现同一套判定（Core 的 KeyPathIndex）：项目自有命名空间 + 继承的共享命名空间
+        var related = namespaces.SelectMany(n => n.Entries.Select(e => (n.Code, e.Key)));
+        var conflict = new KeyPathIndex(related).FindConflict(ns, entryKey);
+        return Task.FromResult<IReadOnlyList<string>>(
+            conflict is null ? [] : [PublishChecker.DescribeConflict(conflict)]);
     }
 
     public Task<int> RecordMissingKeysAsync(MissingKeyBatchReport report, CancellationToken ct = default) =>
@@ -612,7 +736,8 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
         IEnumerable<KeyValuePair<string, string>>? translations,
         TranslationStatus? status,
         bool acknowledgeIssues,
-        Guid? scopeProjectId)
+        Guid? scopeProjectId,
+        ContextChange contextChange = ContextChange.None)
     {
         var currentHash = SourceTextHasher.Compute(entry.SourceText);
         var providedCultures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -629,7 +754,13 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
 
                 var intended = status ?? TranslationStatus.Approved;
                 string? reviewComment = null;
-                if (!acknowledgeIssues &&
+                if (contextChange == ContextChange.TranslationStale)
+                {
+                    // 本次译文是基于另一版上下文生成的：只能进待复核
+                    intended = TranslationStatus.NeedsReview;
+                    reviewComment = TranslationReviewComments.StaleContext;
+                }
+                else if (!acknowledgeIssues &&
                     intended is TranslationStatus.Approved or TranslationStatus.AiTranslated &&
                     sourceKnown &&
                     !string.IsNullOrWhiteSpace(text) &&
@@ -680,6 +811,41 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
                 RebaselineTranslations(entry, sourceCulture, currentHash, providedCultures);
                 break;
         }
+
+        if (contextChange == ContextChange.EntryChanged)
+        {
+            MarkStaleContextTranslations(entry, sourceCulture, providedCultures);
+        }
+    }
+
+    /// <summary>上下文说明变更后：其它语种里「AI 已译」的译文置为待复核（人工已审核的不动）。</summary>
+    private static int MarkStaleContextTranslations(
+        TranslationEntry entry, string sourceCulture, HashSet<string>? skipCultures = null)
+    {
+        var marked = 0;
+        foreach (var tr in entry.Translations)
+        {
+            if (string.Equals(tr.Culture, sourceCulture, StringComparison.OrdinalIgnoreCase) ||
+                (skipCultures?.Contains(tr.Culture) ?? false) ||
+                tr.Status is not TranslationStatus.AiTranslated)
+            {
+                continue;
+            }
+
+            tr.Status = TranslationStatus.NeedsReview;
+            tr.ReviewComment = TranslationReviewComments.StaleContext;
+            marked++;
+        }
+
+        return marked;
+    }
+
+    /// <summary>本次写入与词条上下文说明的关系（语义对齐 <c>EfCoreLinguaRepository</c>）。</summary>
+    private enum ContextChange
+    {
+        None,
+        EntryChanged,
+        TranslationStale
     }
 
     private int MarkStaleTranslations(

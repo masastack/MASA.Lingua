@@ -42,6 +42,11 @@ pre.code {
    规则的形状由 MatrixRowHeightCssTests 钉住：悬停 / 聚焦的规则只许改外观，不许改尺寸。 */
 .lingua-matrix tbody tr { height: 44px; }
 
+/* 刚保存的词条：整行淡主色底，直到用户下一次筛选 / 翻页（见 Home 的 _justSavedEntryId）。
+   只改背景色，不碰任何尺寸——行高固定是矩阵的版面约束（见上面那条规则）。
+   粘性的 AI 列自带不透明底色（横向滚动时下面内容不能透出来），所以这里排除它，保留它原本的底。 */
+.lingua-matrix tbody tr.is-just-saved > td:not(.ai-col) { background-color: rgba(var(--m-theme-primary), var(--m-border-opacity)); }
+
 /* AI 列贴住滚动区右缘（语种多时横向滚动仍可操作）：背景必须与卡片表面一致，否则滚动时下方内容透出来。
    注意用 surface-container 而不是 surface：Masa 的 .m-sheet（卡片）底色取 --m-theme-surface-container，
    而 --m-theme-surface 是应用背景——取错令牌列会偏色。这一取值与具体皮肤无关，任何皮肤下都成立。

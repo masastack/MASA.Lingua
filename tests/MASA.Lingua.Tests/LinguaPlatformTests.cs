@@ -251,8 +251,8 @@ public sealed class LinguaPlatformTests
 
         // 第一次：缺占位符 + 未使用标准译法；第二次（修复重试）：返回合规译文
         var client = new ScriptedChatClient(
-            $$"""{"{{entryId}}": "Go to Dashboard to request a return"}""",
-            $$"""{"{{entryId}}": "Go to Workspace to request a {days}-day return"}""");
+            "Go to Dashboard to request a return",
+            "Go to Workspace to request a {days}-day return");
 
         var service = new AiTranslationService(
             new DeterministicTranslationValidator(),
@@ -274,8 +274,8 @@ public sealed class LinguaPlatformTests
         Assert.DoesNotContain("结算", client.Prompts[0]);
         Assert.Contains("工作台", client.Prompts[1]);
         Assert.DoesNotContain("结算", client.Prompts[1]);
-        // 修复 Prompt 带上具体问题与建议修复值
-        Assert.Contains("previousTranslation", client.Prompts[1]);
+        // 修复 Prompt 带上上一版译文与同一套约束
+        Assert.Contains("A previous translation, \"Go to Dashboard to request a return\"", client.Prompts[1]);
         Assert.Contains("Workspace", client.Prompts[1]);
     }
 
@@ -293,7 +293,7 @@ public sealed class LinguaPlatformTests
             }
         };
 
-        var client = new ScriptedChatClient($$"""{"{{entryId}}": "Go to Dashboard"}""");
+        var client = new ScriptedChatClient("Go to Dashboard");
         var service = new AiTranslationService(
             new DeterministicTranslationValidator(),
             NullLogger<AiTranslationService>.Instance,
