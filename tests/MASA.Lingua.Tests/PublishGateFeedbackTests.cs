@@ -78,7 +78,7 @@ public sealed class PublishGateFeedbackTests
 
         // 已审核的英文译文漏了 {amount}：默认策略下这类 Error 级问题会拦下发布
         await repo.UpsertEntryAsync(
-            Project, "order", "payNow", "支付 {amount} 元", null, null,
+            Project, "order", "payNow", "支付 {amount} 元", null, EntryMaxLengthUpdate.Keep,
             new Dictionary<string, string> { ["zh-CN"] = "支付 {amount} 元", ["en-US"] = "Pay now" },
             status: TranslationStatus.Approved,
             acknowledgeIssues: true); // 人工确认后才保持「已审核」，否则写入口会降级为待复核

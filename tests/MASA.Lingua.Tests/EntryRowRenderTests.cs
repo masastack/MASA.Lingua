@@ -169,7 +169,7 @@ public sealed class EntryRowRenderTests
     public async Task Multiline_Translation_Is_ReadOnly_And_Shows_Line_Breaks_As_Return_Marker()
     {
         // 单行 <input> 装不下换行：HTML 会把换行剥掉，行内改一次再保存就静默丢了换行。
-        // 所以含换行的格子只读展示（换行画成 ⏎），点击或按 Enter 去侧栏改；其余格子照常可编辑。
+        // 所以含换行的格子只读展示（换行画成 ⏎），不提供编辑入口；其余格子照常可编辑。
         var entry = NewEntry(translations:
         [
             ("en-US", "Line one\nLine two", TranslationStatus.Approved),
@@ -181,7 +181,7 @@ public sealed class EntryRowRenderTests
         var en = InputTag(html, "order.submit · en-US");
         Assert.Matches(@"\sreadonly[\s/>=]", en);
         Assert.Contains(@"value=""Line one ⏎ Line two""", en);
-        Assert.Contains("点击或按 Enter", en); // 悬停说明指路：为什么只读、怎么改
+        Assert.Contains("只读展示", en); // 悬停说明：为什么只读、要改走导入
 
         // \r\n 只算一个换行，不会画出两个 ⏎
         var ja = InputTag(html, "order.submit · ja-JP");
@@ -215,9 +215,32 @@ public sealed class EntryRowRenderTests
         Assert.DoesNotContain("lingua-detail", html);
         Assert.Matches(@"</div>\s*<div class=""ctx-inline"">", html);
 
-        // 长度上限是灰色小字，不是 24px 高的 chip：chip 比这一行（16px）高，会把行撑开
-        Assert.Matches(@"<span class=""ctx-limit[^""]*""[^>]*>长度 ≤ 12</span>", html);
+        // 长度上限与上下文同处这一行、同一套安静样式：前缀「长度 ≤」+ 小输入框（不是 24px 高的 chip）。
+        // 有上限时前缀带 has-value 常驻显出（像上下文已填的内容）；没上限时只在悬停 / 聚焦时显现（见 app-structure.css）。
+        var limit = InputTag(html, "order.submit · 最大长度");
+        Assert.Contains("cell-input", limit);
+        Assert.Contains("ctx-input", limit);
+        Assert.Contains("ctx-limit-input", limit);
+        Assert.Contains(@"value=""12""", limit);
+        Assert.Contains(@"placeholder=""不限""", limit);
+        Assert.Contains("ctx-limit-label", html);
+        Assert.Matches(@"ctx-limit[^""]*has-value", html);
         Assert.DoesNotMatch(@"m-chip[^>]*>[^<]*长度", html);
+    }
+
+    [Fact]
+    public async Task MaxLength_Input_Is_Always_Rendered_Even_When_There_Is_No_Limit()
+    {
+        // 没有上限的词条也要能看到入口：输入框常驻、无 value，占位「不限」提示留空 = 不限制；
+        // 前缀「长度 ≤」与上下文占位符一样静止时透明，悬停整行或聚焦时才显出（不带 has-value）。
+        var html = await RenderHtmlAsync(RowState.For(NewEntry()));
+
+        var limit = InputTag(html, "order.submit · 最大长度");
+        Assert.Contains("ctx-limit-input", limit);
+        Assert.DoesNotContain("value=", limit);
+        Assert.Contains(@"placeholder=""不限""", limit);
+        Assert.Contains("ctx-limit-label", html);
+        Assert.DoesNotContain("has-value", html);
     }
 
     [Fact]
@@ -482,7 +505,7 @@ public sealed class EntryRowRenderTests
     public async Task Row_Has_Neither_An_Edit_Button_Nor_An_Overflow_Menu()
     {
         // 单行译文直接在格子里改，常驻一个「编辑」按钮只是多余的入口；动作也不再藏进「⋯」菜单。
-        // 含换行的译文靠点击格子进侧栏（见 Clicking_A_Multiline_Cell_…），同样不需要这个按钮。
+        // 含换行的译文只读展示（无编辑入口），同样不需要这个按钮。
         var pending = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
         var multiline = NewEntry(translations: [("en-US", "Line one\nLine two", TranslationStatus.Approved)]);
 
@@ -569,10 +592,10 @@ public sealed class EntryRowRenderTests
     private const string EnCell = "order.submit · en-US";
 
     [Fact]
-    public async Task Only_A_Multiline_Cell_Carries_A_Click_Handler()
+    public async Task No_Cell_Carries_A_Click_Handler()
     {
-        // 含换行的格子只读，点它去侧栏改——所以只有它挂 click。其余格子的点击只是普通聚焦，
-        // 若也挂上，每次点进任意一格都要白白多一次电路往返（整页上百行 × 每个语种）。
+        // 矩阵里所有输入框（译文格 / 上下文 / 最大长度）都只在编辑或失焦时产生一次电路往返，
+        // 不再有「点击格子打开编辑抽屉」的入口。
         var entry = NewEntry(translations:
         [
             ("en-US", "Line one\nLine two", TranslationStatus.Approved),
@@ -580,14 +603,35 @@ public sealed class EntryRowRenderTests
         ]);
         using var harness = await RowHarness.StartAsync(RowState.For(entry));
 
-        Assert.True(await harness.HasClickHandlerAsync(EnCell));
+        Assert.False(await harness.HasClickHandlerAsync(EnCell));
         Assert.False(await harness.HasClickHandlerAsync("order.submit · ja-JP"));
         Assert.False(await harness.HasClickHandlerAsync("order.submit · zh-CN"));
         Assert.False(await harness.HasClickHandlerAsync("order.submit · 上下文与约束"));
+        Assert.False(await harness.HasClickHandlerAsync("order.submit · 最大长度"));
     }
 
     [Fact]
-    public async Task Clicking_A_Multiline_Cell_Opens_The_Editor_With_A_Copy_Of_Unsaved_Drafts()
+    public async Task MaxLength_Edit_Hands_Raw_Text_To_Page_And_Rebuilds_The_Input()
+    {
+        var entry = NewEntry(translations: [("en-US", "Submit", TranslationStatus.Approved)]);
+        entry.MaxLength = 12;
+        using var harness = await RowHarness.StartAsync(RowState.For(entry));
+        var row = harness.Row;
+        var rendersBefore = harness.Renders;
+
+        // 原始文本原样交给页面（解析与校验由页面负责）；提交后行自己重渲染，输入框按版本号换 key 重建
+        await harness.InvokeAsync(() => row.SimulateMaxLength("20"));
+        Assert.Equal(1, harness.MaxLengthEdits);
+        Assert.Equal("20", harness.LastMaxLength);
+        Assert.True(harness.Renders > rendersBefore);
+
+        await harness.InvokeAsync(() => row.SimulateMaxLength(""));
+        Assert.Equal(2, harness.MaxLengthEdits);
+        Assert.Equal(string.Empty, harness.LastMaxLength);
+    }
+
+    [Fact]
+    public async Task Enter_On_A_Multiline_Cell_Does_Nothing_Instead_Of_Saving()
     {
         var entry = NewEntry(translations:
         [
@@ -597,48 +641,13 @@ public sealed class EntryRowRenderTests
         using var harness = await RowHarness.StartAsync(RowState.For(entry));
         var row = harness.Row;
 
-        // 没有草稿：照样能打开，交过去的是空集合
-        await harness.ClickCellAsync(EnCell);
-        Assert.Equal(1, harness.EditRequests);
-        Assert.Empty(harness.LastEditDrafts!);
-
-        // 别的格子里敲到一半（已失焦、未保存）再点这个格子：草稿带进抽屉，本行的草稿原样保留（取消抽屉不丢）
-        await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 2"));
-        await harness.ClickCellAsync(EnCell);
-
-        Assert.Equal(2, harness.EditRequests);
-        var handed = harness.LastEditDrafts!;
-        var draft = Assert.Single(handed);
-        Assert.Equal("ja-JP", draft.Key);
-        Assert.Equal("送信 2", draft.Value);
-        Assert.True(row.PendingReported);
-        Assert.Equal(0, harness.SavedEdits); // 打开抽屉不写库
-
-        // 交出去的是副本：之后行内继续改，不会反过来改动抽屉拿到的那份
-        await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 3"));
-        Assert.Equal("送信 2", handed["ja-JP"]);
-    }
-
-    [Fact]
-    public async Task Enter_On_A_Multiline_Cell_Opens_The_Editor_Instead_Of_Saving()
-    {
-        var entry = NewEntry(translations:
-        [
-            ("en-US", "Line one\nLine two", TranslationStatus.Approved),
-            ("ja-JP", "送信", TranslationStatus.Approved)
-        ]);
-        using var harness = await RowHarness.StartAsync(RowState.For(entry));
-        var row = harness.Row;
-
-        // 含换行的格子只读、没有草稿可存：Enter 把键盘用户带去抽屉，而不是什么都不发生
+        // 含换行的格子只读、没有草稿可存、也没有编辑入口：Enter 什么都不发生
         await harness.InvokeAsync(() => row.SimulateKeyDown("en-US", "Enter"));
-        Assert.Equal(1, harness.EditRequests);
         Assert.Equal(0, harness.SavedEdits);
 
-        // 单行格子：Enter 仍是「保存草稿」，不弹抽屉
+        // 单行格子：Enter 仍是「保存草稿」
         await harness.InvokeAsync(() => row.SimulateBlur("ja-JP", "送信 2"));
         await harness.InvokeAsync(() => row.SimulateKeyDown("ja-JP", "Enter"));
-        Assert.Equal(1, harness.EditRequests);
         Assert.Equal(1, harness.SavedEdits);
         Assert.Equal("ja-JP", harness.LastEdit.Culture);
         Assert.Equal("送信 2", harness.LastEdit.Value);
@@ -729,9 +738,9 @@ public sealed class EntryRowRenderTests
         /// <summary>行组件每次上报的「有没有未保存改动」，按时间序（用来断言翻转时才回调、销毁时撤账）。</summary>
         public List<bool> PendingReports { get; } = [];
 
-        /// <summary>打开侧栏编辑的请求次数与最后一次交给页面的草稿副本（用来断言草稿被带去抽屉、原行里保持不动）。</summary>
-        public int EditRequests { get; private set; }
-        public IReadOnlyDictionary<string, string>? LastEditDrafts { get; private set; }
+        /// <summary>行内改「最大长度」的回调次数与最后一次的原始文本（页面拿到原样字符串自行校验）。</summary>
+        public int MaxLengthEdits { get; private set; }
+        public string? LastMaxLength { get; private set; }
 
         public void Refresh() => StateHasChanged();
 
@@ -759,10 +768,10 @@ public sealed class EntryRowRenderTests
             builder.AddComponentParameter(14, nameof(EntryRow.OnRequestAi), EventCallback.Factory.Create<bool>(this, _ => { }));
             builder.AddComponentParameter(15, nameof(EntryRow.OnRequestDelete), EventCallback.Factory.Create(this, () => { }));
             builder.AddComponentParameter(16, nameof(EntryRow.OnPendingChanged), EventCallback.Factory.Create<bool>(this, p => PendingReports.Add(p)));
-            builder.AddComponentParameter(17, nameof(EntryRow.OnRequestEdit), EventCallback.Factory.Create<IReadOnlyDictionary<string, string>>(this, drafts =>
+            builder.AddComponentParameter(17, nameof(EntryRow.OnMaxLengthEdited), EventCallback.Factory.Create<string?>(this, raw =>
             {
-                EditRequests++;
-                LastEditDrafts = drafts;
+                MaxLengthEdits++;
+                LastMaxLength = raw;
             }));
             builder.AddComponentReferenceCapture(18, c => Row = (ProbeRow)c);
             builder.CloseComponent();
@@ -784,9 +793,9 @@ public sealed class EntryRowRenderTests
 
         public EntryRow.CellEdit LastEdit => _host.LastEdit;
 
-        public int EditRequests => _host.EditRequests;
+        public int MaxLengthEdits => _host.MaxLengthEdits;
 
-        public IReadOnlyDictionary<string, string>? LastEditDrafts => _host.LastEditDrafts;
+        public string? LastMaxLength => _host.LastMaxLength;
 
         /// <summary>行组件按时间序上报的「有没有未保存改动」。</summary>
         public IReadOnlyList<bool> PendingReports => _host.PendingReports;
@@ -799,12 +808,6 @@ public sealed class EntryRowRenderTests
         /// <summary>这个输入框（按 aria-label 找）此刻有没有挂 click 处理器；读渲染树，静态 HTML 里看不到事件。</summary>
         public Task<bool> HasClickHandlerAsync(string ariaLabel) =>
             _renderer.Dispatcher.InvokeAsync(() => _renderer.FindEventHandlerId("input", "aria-label", ariaLabel, "onclick") is not null);
-
-        /// <summary>
-        /// 在这个输入框上触发一次真实的 click：取它当前的处理器 id，交给渲染器的事件管线分发——
-        /// 验证的是「标记里挂的处理器真的接到了组件逻辑」，而不是绕过标记直接调组件方法。
-        /// </summary>
-        public Task ClickCellAsync(string ariaLabel) => ClickAsync("input", ariaLabel);
 
         /// <summary>同上，对象换成任意元素（如图标按钮）：按元素名 + aria-label 找到它，经渲染器事件管线触发 click。</summary>
         public Task ClickAsync(string elementName, string ariaLabel) =>

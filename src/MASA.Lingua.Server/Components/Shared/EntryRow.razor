@@ -52,12 +52,15 @@
                 <MChip Small Color="primary" title="刚刚保存的词条：临时置顶并高亮，下一次筛选或翻页后恢复按命名空间 + Key 排序">刚保存</MChip>
             }
         </div>
-        @* 第二行：上下文与约束（+ 长度上限）。每行都占着这一行的位置，高度固定，所以不会随鼠标上下跳。
-           静止时只露出已填的上下文（灰色小字，像副标题）；没填的是一行空白，悬停整行或聚焦才显出虚线框和占位符，
+        @* 第二行：上下文与约束 + 长度上限。每行都占着这一行的位置，高度固定，所以不会随鼠标上下跳。
+           静止时只露出已填的内容（灰色小字，像副标题）；没填的是空白框，悬停整行或聚焦才显出虚线框和占位符，
            提示「这里能写」——显隐只靠边框 / 占位符的颜色，不改任何尺寸。
-           它是矩阵里最长的一段自由文本，所以刻意做成安静的小字，不和译文格抢注意力。
+           上下文说明是矩阵里最长的一段自由文本，所以刻意做成安静的小字，不和译文格抢注意力。
            输入框始终在 Tab 序列里，键盘聚焦即显出虚线框；触摸屏没有悬停，常驻显出（见 .ctx-input 的样式）。
-           长度上限是纯文字不是 chip：chip 高 24px，这一行只有 16px。 *@
+           长度上限与上下文同处这一行（16px）：前缀「长度 ≤」也只在悬停整行或聚焦时显出（和上下文占位符同一套样式，
+           有值时常驻，像上下文已填的内容一样在静止时就露出）；数字输入框留空 = 不限制。
+           用原生 input（与译文格同理，不走 MTextField 的值回传），type="text" 而非 number——
+           number 遇到非法输入时浏览器给出的 value 可能是空串，会被误当成「清空」。 *@
         <div class="ctx-inline">
             <input class="cell-input ctx-input"
                    value="@Entry.Context"
@@ -65,10 +68,18 @@
                    title="上下文说明（选填）：给 AI 翻译的补充说明，如词性、使用场景、语气；修改后 AI 译文会打回待复核"
                    aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 上下文与约束")"
                    @onchange="@(e => OnContextEdited.InvokeAsync(e.Value?.ToString()))" />
-            @if (Entry.MaxLength.HasValue)
-            {
-                <span class="ctx-limit text-caption text--secondary" title="译文超过这个长度会在「检查报告」里报「超出长度限制」">长度 ≤ @Entry.MaxLength</span>
-            }
+            <span class="ctx-limit text-caption text--secondary @(Entry.MaxLength.HasValue ? "has-value" : null)">
+                <span class="ctx-limit-label" aria-hidden="true">长度 ≤</span>
+                @* 按版本号换 key：失焦提交后无论保存成功、失败还是输入非法都按库里的值重建，
+                   不让 DOM 停在未落库的文本上（与译文格撤销同一手法） *@
+                <input @key="LimitKey" class="cell-input ctx-input ctx-limit-input"
+                       type="text" inputmode="numeric" maxlength="6"
+                       value="@Entry.MaxLength"
+                       placeholder="不限"
+                       title="最大长度（选填）：留空表示不限制；译文超过这个长度会在「检查报告」里报「超出长度限制」"
+                       aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · 最大长度")"
+                       @onchange="OnLimitChangedAsync" />
+            </span>
         </div>
     </td>
     @for (var i = 0; i < Cultures.Count; i++)
@@ -83,10 +94,8 @@
         var stale = tr is not null && !EntryTranslations.IsSource(culture, DefaultCulture) && tr.IsStaleFor(Entry);
         var dirty = _drafts.ContainsKey(culture);
         // 含换行的译文在单行 <input> 里装不下：HTML 会把换行剥掉，行内改一次再保存就静默丢了换行。
-        // 所以这种格子只读展示（换行画成 ⏎），点击或按 Enter 去侧栏抽屉改，抽屉里的多行文本框会完整保留换行。
+        // 所以这种格子只读展示（换行画成 ⏎），不提供行内编辑；需要修改请更新对应的 JSON 语言包后重新导入。
         var multiline = IsMultiline(currentText);
-        // click 只挂在这种只读格上：其余格子的点击就是普通聚焦，不该为它白白多一次电路往返
-        var openEditor = multiline ? EventCallback.Factory.Create(this, RequestEditAsync) : default;
         // 有草稿时输入框显示草稿：本行一旦因为别的参数变化（如页面进入忙碌态）重渲染，
         // 若仍绑库里的文本，用户正在敲的内容会被覆盖掉（Blazor 会把 value 重新设回旧值）。
         var displayText = multiline
@@ -106,8 +115,7 @@
                        aria-label="@($"{EntryMatrix.DisplayKey(Entry)} · {culture}")"
                        @oninput="@(e => OnCellInput(culture, e.Value?.ToString()))"
                        @onchange="@(e => OnCellBlurred(culture, e.Value?.ToString()))"
-                       @onkeydown="@(e => OnCellKeyDownAsync(culture, e))"
-                       @onclick="openEditor" />
+                       @onkeydown="@(e => OnCellKeyDownAsync(culture, e))" />
                 @if (dirty)
                 {
                     @* 未保存：保存 / 撤销是叠在输入框右端的两个图标按钮（.cell-tools 绝对定位、脱离文档流），
@@ -195,7 +203,7 @@
                   含义由 aria-label + 悬停 title 说明，视觉层级也比译文格低一档。
                   不给图标按钮套 MBadge 角标：角标绝对定位在按钮右上角外侧，正好压住紧邻的下一个按钮。
                ③ 没有「编辑」按钮：单行译文直接在格子里改；含换行的译文（单行输入框装不下，矩阵里只读）
-                  点格子或按 Enter 去侧栏改，入口就在那条译文上，不需要再单独摆一个按钮。
+                  只读展示，不提供编辑入口。
                ④ 右对齐固定：常驻按钮不因「补全」出现与否而移动。
                aria-label 带上词条名：整页上百行都是同名的图标，读屏时得知道点的是哪一条。 *@
             <div class="d-flex align-center justify-end lingua-row-actions">
@@ -243,7 +251,7 @@
     private const string SaveOverwritesTitle = "保存（Enter）：这格是人工审核过的译文，保存后会被替换并重新标记为已审核";
 
     /// <summary>含换行译文的格子在矩阵里只读：悬停说明为什么、怎么改。</summary>
-    private const string MultilineHint = "这条译文含换行，单行输入框装不下（直接改会丢掉换行）。点击或按 Enter 在侧栏里修改";
+    private const string MultilineHint = "这条译文含换行，单行输入框装不下（直接改会丢掉换行），只读展示；需要修改请更新对应的 JSON 语言包后重新导入";
 
     /// <summary>译文里有没有换行（\n 或 \r）。</summary>
     private static bool IsMultiline(string text) => text.AsSpan().IndexOfAny('\n', '\r') >= 0;
@@ -326,10 +334,9 @@
     [Parameter] public EventCallback OnRequestDelete { get; set; }
 
     /// <summary>
-    /// 请求打开侧栏编辑抽屉（点击 / Enter 含换行译文的格子时）。参数 = 本行此刻尚未保存的草稿（语种 → 文本，副本）：
-    /// 抽屉以它们为初始值，用户在别的格子里敲到一半再点这种格子不会丢内容；取消抽屉不动这些草稿。
+    /// 行内改「最大长度」：参数是输入框里的原始文本（null / 空白 = 不限制）。校验与落库由页面负责。
     /// </summary>
-    [Parameter] public EventCallback<IReadOnlyDictionary<string, string>> OnRequestEdit { get; set; }
+    [Parameter] public EventCallback<string?> OnMaxLengthEdited { get; set; }
 
     // ------------------------------------------------------------------
     // 单元格草稿：语种 → 用户改过但还没保存的文本。
@@ -402,10 +409,9 @@
     {
         if (e.Key == "Enter")
         {
-            // 含换行的格子只读（没有草稿可保存）：Enter 直接带去侧栏编辑，与点击这个格子等价（键盘用户 Tab 到格子上就能用）
+            // 含换行的格子只读（没有草稿可保存，也没有编辑入口）：Enter 不做任何事
             if (IsMultiline(SavedText(culture)))
             {
-                await RequestEditAsync();
                 return;
             }
 
@@ -417,9 +423,18 @@
         }
     }
 
-    /// <summary>打开侧栏编辑抽屉：把本行未保存的草稿以副本交给页面（抽屉里改的是副本，取消不影响这里的草稿）。</summary>
-    private Task RequestEditAsync() =>
-        OnRequestEdit.InvokeAsync(new Dictionary<string, string>(_drafts, StringComparer.OrdinalIgnoreCase));
+    /// <summary>长度上限输入框的版本号：每次提交后递增，靠 @key 重建输入框让 DOM 回到库里的值。</summary>
+    private int _limitVersion;
+
+    private string LimitKey => $"limit#{_limitVersion}";
+
+    /// <summary>失焦提交长度上限：交给页面校验并落库，随后不论结果都按库里的值重建输入框。</summary>
+    private async Task OnLimitChangedAsync(ChangeEventArgs e)
+    {
+        await OnMaxLengthEdited.InvokeAsync(e.Value?.ToString());
+        _limitVersion++;
+        _dirty = true;
+    }
 
     /// <summary>保存这一格：交给页面写库（页面负责就地替换词条与增量校验）。</summary>
     private async Task SaveCellAsync(string culture)
@@ -467,6 +482,13 @@
     internal Task SimulateSave(string culture) => SaveCellAsync(culture);
 
     internal Task SimulateKeyDown(string culture, string key) => OnCellKeyDownAsync(culture, new KeyboardEventArgs { Key = key });
+
+    /// <summary>测试入口：驱动长度上限的失焦提交（真实事件由框架在回调结束后补一次重渲染，这里自己补）。</summary>
+    internal async Task SimulateMaxLength(string? value)
+    {
+        await OnLimitChangedAsync(new ChangeEventArgs { Value = value });
+        StateHasChanged();
+    }
 
     internal bool PendingReported => _pendingReported;
 

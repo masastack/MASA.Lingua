@@ -24,7 +24,7 @@ public sealed class ContextInvalidationTests
             Key,
             "应用",
             context,
-            maxLength: null,
+            maxLength: EntryMaxLengthUpdate.Keep,
             translations: new Dictionary<string, string>
             {
                 ["en-US"] = "Apply",
@@ -40,7 +40,7 @@ public sealed class ContextInvalidationTests
             Key,
             "应用",
             context: null,
-            maxLength: null,
+            maxLength: EntryMaxLengthUpdate.Keep,
             translations: new Dictionary<string, string> { ["ja-JP"] = "適用" },
             status: TranslationStatus.Approved,
             acknowledgeIssues: true);
@@ -56,7 +56,7 @@ public sealed class ContextInvalidationTests
     {
         var repo = await SeedAsync("本条中的『应用』是动词");
 
-        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "本条中的『应用』是动词，译为 Apply", null);
+        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "本条中的『应用』是动词，译为 Apply", EntryMaxLengthUpdate.Keep);
 
         var ai = Value(saved, "en-US");
         Assert.Equal(TranslationStatus.NeedsReview, ai.Status);
@@ -71,7 +71,7 @@ public sealed class ContextInvalidationTests
     {
         var repo = await SeedAsync("本条中的『应用』是动词");
 
-        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", context: null, maxLength: null);
+        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", context: null, maxLength: EntryMaxLengthUpdate.Keep);
 
         Assert.Equal(TranslationStatus.AiTranslated, Value(saved, "en-US").Status);
         Assert.Equal(TranslationStatus.Approved, Value(saved, "ja-JP").Status);
@@ -82,7 +82,7 @@ public sealed class ContextInvalidationTests
     {
         var repo = await SeedAsync("本条中的『应用』是动词");
 
-        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", context: string.Empty, maxLength: null);
+        var saved = await repo.UpsertEntryAsync(Project, Ns, Key, "应用", context: string.Empty, maxLength: EntryMaxLengthUpdate.Keep);
 
         Assert.Equal(string.Empty, saved.Context);
         Assert.Equal(TranslationStatus.NeedsReview, Value(saved, "en-US").Status);
@@ -93,7 +93,7 @@ public sealed class ContextInvalidationTests
     public async Task Ai_Writeback_Never_Overwrites_The_Context()
     {
         var repo = await SeedAsync("本条中的『应用』是动词");
-        await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "管理员刚改过的新约束", null);
+        await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "管理员刚改过的新约束", EntryMaxLengthUpdate.Keep);
 
         var saved = await repo.UpsertTranslationsBatchAsync(Project, [
             new TranslationUpsertBatchItem(
@@ -114,7 +114,7 @@ public sealed class ContextInvalidationTests
     public async Task Ai_Writeback_Based_On_A_Stale_Context_Only_Reaches_NeedsReview()
     {
         var repo = await SeedAsync("本条中的『应用』是动词");
-        await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "管理员刚改过的新约束", null);
+        await repo.UpsertEntryAsync(Project, Ns, Key, "应用", "管理员刚改过的新约束", EntryMaxLengthUpdate.Keep);
 
         var saved = await repo.UpsertTranslationsBatchAsync(Project, [
             new TranslationUpsertBatchItem(

@@ -74,9 +74,9 @@ public sealed class McpEntryToolsTests
         var (provider, repo, accessor, writeKey) = await CreateAsync();
         accessor.HttpContext!.Request.Headers[WriteKeys.HeaderName] = writeKey;
 
-        await repo.UpsertEntryAsync(Project, "order", "apply", "应用", "按钮", null);
-        await repo.UpsertEntryAsync(Project, "order", "cancel", "取消", null, null);
-        await repo.UpsertEntryAsync(Project, "user", "name", "姓名", null, null);
+        await repo.UpsertEntryAsync(Project, "order", "apply", "应用", "按钮", EntryMaxLengthUpdate.Keep);
+        await repo.UpsertEntryAsync(Project, "order", "cancel", "取消", null, EntryMaxLengthUpdate.Keep);
+        await repo.UpsertEntryAsync(Project, "user", "name", "姓名", null, EntryMaxLengthUpdate.Keep);
 
         var byNamespace = ToJson(await LinguaEntryTools.ListEntries(provider, Project, "order"));
         Assert.Equal(2, byNamespace.GetProperty("count").GetInt32());
@@ -123,7 +123,7 @@ public sealed class McpEntryToolsTests
         accessor.HttpContext!.Request.Headers[WriteKeys.HeaderName] = writeKey;
 
         // 根裸 key Confirm 与命名空间 Confirm 撞同一条路径
-        await repo.UpsertEntryAsync(Project, "", "Confirm", "确认", null, null);
+        await repo.UpsertEntryAsync(Project, "", "Confirm", "确认", null, EntryMaxLengthUpdate.Keep);
 
         var ex = await Assert.ThrowsAsync<McpException>(() =>
             LinguaEntryTools.UpsertEntry(provider, Project, "Confirm", "Title", "标题"));

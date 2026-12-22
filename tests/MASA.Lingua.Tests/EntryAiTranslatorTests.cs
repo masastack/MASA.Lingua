@@ -114,7 +114,7 @@ public sealed class EntryAiTranslatorTests
         }
 
         public Task<TranslationEntry> UpsertEntryAsync(string projectCode, string namespaceCode, string key, string sourceText,
-            string? context, int? maxLength, IDictionary<string, string>? translations = null, bool isAutoReported = false,
+            string? context, EntryMaxLengthUpdate maxLength, IDictionary<string, string>? translations = null, bool isAutoReported = false,
             TranslationStatus? status = null, bool acknowledgeIssues = false, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
@@ -127,10 +127,6 @@ public sealed class EntryAiTranslatorTests
 
         public Task<int> RecordMissingKeysAsync(MissingKeyBatchReport report, CancellationToken ct = default) =>
             throw new NotSupportedException();
-
-        public Task<IReadOnlyList<MASA.Lingua.Core.Compilation.TranslationLayer>> BuildTranslationLayersAsync(
-            string projectCode, string targetCulture, PublishContentMode? contentMode = null,
-            CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static EntryAiTranslator Create(IAiTranslationService ai, IEntryCatalog entries) =>

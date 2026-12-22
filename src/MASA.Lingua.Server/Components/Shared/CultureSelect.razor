@@ -36,15 +36,8 @@
     /// <summary>不列入可选项的语种（例如项目已支持的语种，只允许在「新增」里选没选过的）。</summary>
     [Parameter] public IReadOnlyCollection<string>? ExcludeCodes { get; set; }
 
-    /// <summary>
-    /// 选中后是否清空搜索框（「新增语种」场景要清空方便接着加下一个；「切换默认语种」要显示当前值）。
-    /// MAutocomplete 是受控组件：页面在新增场景不回填 Value，输入框自然为空；切换场景回填 Value 即显示当前值。
-    /// 参数保留以兼容页面调用方。
-    /// </summary>
-    [Parameter] public bool ClearAfterSelect { get; set; }
-
     /// <summary>列表最多同时渲染多少项：近 900 项全渲染会让每次键击都重建一张长列表。</summary>
-    [Parameter] public int MaxResults { get; set; } = 50;
+    private const int MaxResults = 50;
 
     private List<LinguaCultureOption> _source = [];
     private List<LinguaCultureOption> _visible = [];
@@ -97,7 +90,7 @@
 
     /// <summary>
     /// 过滤：代码前缀优先，其次「代码 / 本地名 / 英文名 / 中文名」包含。
-    /// 只保留前 <see cref="MaxResults"/> 项——用户继续输入就能收窄，不必把 900 项全渲出来。
+    /// 只保留前 <c>MaxResults</c> 项——用户继续输入就能收窄，不必把 900 项全渲出来。
     /// 空搜索词：目录最前面的一段（按代码排序，等于「从头看」）。
     /// </summary>
     private List<LinguaCultureOption> FilterPool(string query)

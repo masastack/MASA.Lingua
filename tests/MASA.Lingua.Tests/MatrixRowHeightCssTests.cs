@@ -117,6 +117,34 @@ public sealed class MatrixRowHeightCssTests
         Assert.Equal("absolute", Declared(".cell-tools", "position"));
     }
 
+    /// <summary>
+    /// 「长度 ≤」前缀与上下文占位符同一套显隐：静止时只把颜色设为透明（保留占位，不改尺寸），
+    /// 悬停整行或聚焦长度输入框时才显出；已有上限（.has-value）与触摸屏常驻显出。
+    /// 不能靠 display / visibility 隐藏——那会改变尺寸或让键盘聚焦时看不见。
+    /// </summary>
+    [Fact]
+    public void Length_Limit_Label_Is_Revealed_On_Row_Hover_Or_Focus_Instead_Of_Always_Visible()
+    {
+        var rules = AppStructureCss.Rules();
+        var label = rules.Last(r => r.Media is null && r.Selectors.Contains(".ctx-limit-label", StringComparer.Ordinal));
+        Assert.Equal("transparent", label.Declarations["color"]);
+        Assert.False(label.Declarations.ContainsKey("display"));
+        Assert.False(label.Declarations.ContainsKey("visibility"));
+
+        Assert.Contains(rules, r => r.Media is null
+                                    && r.Selectors.Contains(".lingua-matrix tbody tr:hover .ctx-limit-label", StringComparer.Ordinal)
+                                    && r.Declarations.GetValueOrDefault("color") is not "transparent");
+        Assert.Contains(rules, r => r.Media is null
+                                    && r.Selectors.Contains(".lingua-matrix tbody tr .ctx-limit:focus-within .ctx-limit-label", StringComparer.Ordinal)
+                                    && r.Declarations.GetValueOrDefault("color") is not "transparent");
+        Assert.Contains(rules, r => r.Media is null
+                                    && r.Selectors.Contains(".ctx-limit.has-value .ctx-limit-label", StringComparer.Ordinal)
+                                    && r.Declarations.GetValueOrDefault("color") is not "transparent");
+        Assert.Contains(rules, r => r.Media == "(hover: none)"
+                                    && r.Selectors.Contains(".ctx-limit-label", StringComparer.Ordinal)
+                                    && r.Declarations.GetValueOrDefault("color") is not "transparent");
+    }
+
     // ------------------------------------------------------------------
     // 取值
     // ------------------------------------------------------------------

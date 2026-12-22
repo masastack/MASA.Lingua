@@ -1,5 +1,4 @@
 using MASA.Lingua.Core.Abstractions;
-using MASA.Lingua.Core.Compilation;
 using MASA.Lingua.Core.Domain;
 using MASA.Lingua.Core.Localization;
 using MASA.Lingua.Core.Publishing;
@@ -32,9 +31,6 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
     // ------------------------------------------------------------------
     // IProjectCatalog
     // ------------------------------------------------------------------
-
-    public Task<IReadOnlyList<Project>> GetAllProjectsAsync(CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<Project>>(_projects.Values.Select(CloneProject).ToList());
 
     /// <summary>免克隆只读版：直接返回内部对象图，调用方承诺只读（与仓储契约一致）。</summary>
     public Task<IReadOnlyList<Project>> GetAllProjectsReadOnlyAsync(CancellationToken ct = default) =>
@@ -178,7 +174,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
         string key,
         string sourceText,
         string? context,
-        int? maxLength,
+        EntryMaxLengthUpdate maxLength,
         IDictionary<string, string>? translations = null,
         bool isAutoReported = false,
         TranslationStatus? status = null,
@@ -216,7 +212,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
                 Key = key,
                 SourceText = sourceText,
                 Context = context,
-                MaxLength = maxLength,
+                MaxLength = maxLength.IsSpecified ? maxLength.Value : null,
                 IsAutoReported = isAutoReported
             };
             ns.Entries.Add(entry);
@@ -236,9 +232,10 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
                     : ContextChange.EntryChanged;
                 entry.Context = context;
             }
-            if (maxLength.HasValue)
+            if (maxLength.IsSpecified)
             {
-                entry.MaxLength = maxLength;
+                // 长度上限只是校验约束：改了它不改写任何译文状态，超限由校验 / 发布门禁提示
+                entry.MaxLength = maxLength.Value;
             }
         }
 
@@ -391,7 +388,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
                 item.Key,
                 item.SourceText,
                 context: null,
-                item.MaxLength,
+                item.MaxLength is { } itemMaxLength ? EntryMaxLengthUpdate.Set(itemMaxLength) : EntryMaxLengthUpdate.Keep,
                 item.Translations.ToDictionary(kv => kv.Key, kv => kv.Value),
                 status: item.Status,
                 acknowledgeIssues: item.AcknowledgeIssues,
@@ -558,17 +555,6 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
     public Task<int> RecordMissingKeysAsync(MissingKeyBatchReport report, CancellationToken ct = default) =>
         throw new NotSupportedException("FakeLinguaRepository 未实现缺词上报；需要时请按 EfCoreLinguaRepository 的语义补齐。");
 
-    public Task<IReadOnlyList<TranslationLayer>> BuildTranslationLayersAsync(
-        string projectCode,
-        string targetCulture,
-        PublishContentMode? contentMode = null,
-        CancellationToken ct = default)
-    {
-        var project = RequireProject(projectCode);
-        var layers = TranslationLayerBuilder.Build(project, _sharedNamespaces, targetCulture, contentMode);
-        return Task.FromResult<IReadOnlyList<TranslationLayer>>(layers);
-    }
-
     // ------------------------------------------------------------------
     // IGlossaryCatalog
     // ------------------------------------------------------------------
@@ -611,10 +597,6 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
         var page = items.Skip(skip).Take(take).Select(CloneSnapshot).ToList();
         return Task.FromResult(new PublishSnapshotPage(page, items.Count));
     }
-
-    public Task<IReadOnlyList<PublishSnapshot>> GetPublishSnapshotsAsync(
-        string projectCode, int take = 30, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<PublishSnapshot>>(SnapshotsOf(projectCode).Take(take).Select(CloneSnapshot).ToList());
 
     public Task<PublishSnapshot?> GetPublishSnapshotAsync(
         string projectCode, Guid snapshotId, CancellationToken ct = default) =>
@@ -863,7 +845,7 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
             }
 
             tr.Status = TranslationStatus.NeedsReview;
-            tr.ReviewComment = StaleSourceComment;
+            tr.ReviewComment = TranslationReviewComments.StaleSource;
             marked++;
         }
 
@@ -900,8 +882,6 @@ internal sealed class FakeLinguaRepository : ILinguaRepository
 
         return SourceChange.Changed;
     }
-
-    private const string StaleSourceComment = "源文案已修改，译文基于旧文案，请重新确认。";
 
     private enum SourceChange
     {
