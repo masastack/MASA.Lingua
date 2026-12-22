@@ -1,4 +1,3 @@
-using MASA.Lingua.Core.Compilation;
 using MASA.Lingua.Core.Domain;
 
 namespace MASA.Lingua.Core.Abstractions;
@@ -38,6 +37,38 @@ public sealed record EntryTranslationResult(
     string? ReviewComment);
 
 /// <summary>
+/// 词条「最大长度」的一次写入意图：<see cref="Keep"/> = 不改；<see cref="Clear"/> = 清成不限；
+/// <see cref="Set"/> = 设为指定长度（必须为正整数）。
+/// <para>
+/// 不能直接用 <c>int?</c>：它的 <c>null</c> 已用来表示「不改」，无法区分「清掉已有上限」。
+/// </para>
+/// </summary>
+public readonly record struct EntryMaxLengthUpdate
+{
+    private EntryMaxLengthUpdate(bool isSpecified, int? value)
+    {
+        IsSpecified = isSpecified;
+        Value = value;
+    }
+
+    public static EntryMaxLengthUpdate Keep => default;
+
+    public static EntryMaxLengthUpdate Clear { get; } = new(true, null);
+
+    public static EntryMaxLengthUpdate Set(int value)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+        return new(true, value);
+    }
+
+    /// <summary>是否要改：false 表示保持原值（此时 <see cref="Value"/> 恒为 null）。</summary>
+    public bool IsSpecified { get; }
+
+    /// <summary>要写入的上限；<see cref="Clear"/> 时为 null。</summary>
+    public int? Value { get; }
+}
+
+/// <summary>
 /// 词条主体：词条写入（手工编辑 / JSON 导入 / 缺失词条上报）与「发布用译文图层」的构建。
 /// <para>
 /// 切分理由：写入方（管理页、导入、上报端点）只需要改变词条与译文，不该看到发布快照与项目配置；
@@ -58,7 +89,7 @@ public interface IEntryCatalog
         string key,
         string sourceText,
         string? context,
-        int? maxLength,
+        EntryMaxLengthUpdate maxLength,
         IDictionary<string, string>? translations = null,
         bool isAutoReported = false,
         TranslationStatus? status = null,
@@ -142,17 +173,4 @@ public interface IEntryCatalog
         int limit = 200,
         CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<EntryQueryResult>>([]);
-
-    /// <summary>
-    /// 按优先级构建指定项目与语种的合并图层（SharedFallback -> SharedTarget -> ProjectFallback -> ProjectTarget）
-    /// </summary>
-    /// <param name="contentMode">
-    /// 非默认语种的译文按状态过滤：null 表示不过滤（草稿视图，用于导出与对比）；
-    /// 传入项目发布策略的 <see cref="PublishContentMode"/> 则只包含会上线的译文，其余回退到默认语种。
-    /// </param>
-    Task<IReadOnlyList<TranslationLayer>> BuildTranslationLayersAsync(
-        string projectCode,
-        string targetCulture,
-        PublishContentMode? contentMode = null,
-        CancellationToken ct = default);
 }

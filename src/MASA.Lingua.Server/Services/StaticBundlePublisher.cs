@@ -82,16 +82,9 @@ public sealed class StaticBundlePublisher(
     // 发布前检查与草稿差异
     // ------------------------------------------------------------------
 
-    /// <summary>发布前检查：按项目发布策略评估「即将上线」的内容。</summary>
-    public async Task<PublishCheckReport> CheckProjectAsync(string projectCode, CancellationToken ct = default)
-    {
-        var project = await LoadProjectAsync(projectCode, ct);
-        return await CheckAsync(project, ct);
-    }
-
     /// <summary>
     /// 发布页一次取齐「发布前检查 + 草稿差异」：项目聚合、共享命名空间、术语各加载一次，
-    /// 检查跑一次，逐语种用已加载数据构建图层并编译对比（等价于 CheckProjectAsync + GetDraftDiffAsync，但不再重复加载）。
+    /// 检查跑一次，逐语种用已加载数据构建图层并编译对比（不再分别加载、重复读库）。
     /// </summary>
     public async Task<ReleaseOverview> GetReleaseOverviewAsync(string projectCode, CancellationToken ct = default)
     {
@@ -103,13 +96,6 @@ public sealed class StaticBundlePublisher(
         var checkTask = CheckOffThreadAsync(project, InheritedNamespaces(project, shared), terms, ct);
         var diff = await ComputeDraftDiffAsync(project, shared, ct);
         return new ReleaseOverview(await checkTask, diff);
-    }
-
-    private async Task<PublishCheckReport> CheckAsync(Project project, CancellationToken ct)
-    {
-        var shared = await projects.GetSharedNamespacesAsync(ct);
-        var terms = await glossary.GetGlossaryTermsAsync(project.Id, ct);
-        return await CheckOffThreadAsync(project, InheritedNamespaces(project, shared), terms, ct);
     }
 
     /// <summary>发布检查是对全部词条 × 语种的逐条校验（纯 CPU）：放线程池执行，不占住调用方（Blazor 电路）的同步上下文。</summary>
@@ -127,17 +113,9 @@ public sealed class StaticBundlePublisher(
             .Concat(project.Namespaces)
             .ToList();
 
-    /// <summary>草稿比线上新多少改动：用「如果现在发布会上线的内容」与当前线上版本逐 key 对比。</summary>
-    public async Task<DraftDiff> GetDraftDiffAsync(string projectCode, CancellationToken ct = default)
-    {
-        var project = await LoadProjectAsync(projectCode, ct);
-        var shared = await projects.GetSharedNamespacesAsync(ct);
-        return await ComputeDraftDiffAsync(project, shared, ct);
-    }
-
     /// <summary>
-    /// 草稿差异的唯一实现（<see cref="GetDraftDiffAsync"/> 与 <see cref="GetReleaseOverviewAsync"/> 共用）：
-    /// 项目与共享命名空间由调用方加载一次，逐语种在内存里构建图层并编译，不再逐语种读库。
+    /// 草稿比线上新多少改动：用「如果现在发布会上线的内容」与当前线上版本逐 key 对比。
+    /// 项目与共享命名空间由调用方（<see cref="GetReleaseOverviewAsync"/>）加载一次，逐语种在内存里构建图层并编译，不再逐语种读库。
     /// </summary>
     private async Task<DraftDiff> ComputeDraftDiffAsync(
         Project project,

@@ -101,8 +101,22 @@ public static class LinguaEntryTools
                 + string.Join("；", conflicts));
         }
 
+        EntryMaxLengthUpdate maxLengthUpdate;
+        if (maxLength is null)
+        {
+            maxLengthUpdate = EntryMaxLengthUpdate.Keep;
+        }
+        else if (maxLength is > 0)
+        {
+            maxLengthUpdate = EntryMaxLengthUpdate.Set(maxLength.Value);
+        }
+        else
+        {
+            throw new McpException("maxLength 必须是大于 0 的整数；留空表示不改。");
+        }
+
         var before = await QueryOneOrNullAsync(entries, project, ns, entryKey, ct);
-        var saved = await entries.UpsertEntryAsync(project, ns, entryKey, sourceText.Trim(), context, maxLength, translations: null, ct: ct);
+        var saved = await entries.UpsertEntryAsync(project, ns, entryKey, sourceText.Trim(), context, maxLengthUpdate, translations: null, ct: ct);
 
         return new
         {

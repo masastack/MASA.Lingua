@@ -12,8 +12,7 @@ namespace MASA.Lingua.Server.Components.Pages;
 /// </para>
 /// <list type="bullet">
 /// <item>给 <see cref="_statusMessage"/> 赋值 = 普通提示（自动清掉错误样式）；</item>
-/// <item>失败信息一律用 <see cref="ShowStatusError"/>，以错误样式显示；</item>
-/// <item><see cref="ClearStatus"/> 用于页面切换等场景主动清空。</item>
+/// <item>失败信息一律用 <see cref="ShowStatusError"/>，以错误样式显示。</item>
 /// </list>
 /// <para>
 /// 成员名沿用 Home 页原有约定（下划线字段），这样迁移时页面标记里已有的绑定不需要改一行。
@@ -105,12 +104,6 @@ public abstract class LinguaPageBase : ComponentBase, IDisposable
     {
         _statusText = message;
         _statusIsError = true;
-    }
-
-    protected void ClearStatus()
-    {
-        _statusText = null;
-        _statusIsError = false;
     }
 
     /// <summary>

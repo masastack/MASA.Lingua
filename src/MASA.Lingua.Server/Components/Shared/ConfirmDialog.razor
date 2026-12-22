@@ -10,7 +10,7 @@
             <MCardText Class="text-body-2">@Message</MCardText>
             <MCardActions>
                 <MSpacer />
-                <MButton Text OnClick="CancelAsync">@CancelText</MButton>
+                <MButton Text OnClick="CancelAsync">取消</MButton>
                 <MButton Color="@(Danger ? "error" : "primary")" Class="ml-2" OnClick="ConfirmAsync">@ConfirmText</MButton>
             </MCardActions>
         </MCard>
@@ -22,7 +22,6 @@
     [Parameter] public string Title { get; set; } = "确认操作";
     [Parameter] public string Message { get; set; } = "";
     [Parameter] public string ConfirmText { get; set; } = "确定";
-    [Parameter] public string CancelText { get; set; } = "取消";
     [Parameter] public bool Danger { get; set; }
     [Parameter] public EventCallback OnConfirm { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }

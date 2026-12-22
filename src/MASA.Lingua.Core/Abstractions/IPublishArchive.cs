@@ -30,9 +30,6 @@ public interface IPublishArchive
     Task<PublishSnapshotPage> GetPublishSnapshotPageAsync(
         string projectCode, int skip = 0, int take = 20, CancellationToken ct = default);
 
-    /// <summary>最近若干条发布历史（新到旧，不含产物内容）：<see cref="GetPublishSnapshotPageAsync"/> 的首屏便捷写法。</summary>
-    Task<IReadOnlyList<PublishSnapshot>> GetPublishSnapshotsAsync(string projectCode, int take = 30, CancellationToken ct = default);
-
     /// <summary>读取指定快照（含产物内容），用于回滚。</summary>
     Task<PublishSnapshot?> GetPublishSnapshotAsync(string projectCode, Guid snapshotId, CancellationToken ct = default);
 

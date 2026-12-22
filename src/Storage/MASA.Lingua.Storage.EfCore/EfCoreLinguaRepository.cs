@@ -1,5 +1,4 @@
 using MASA.Lingua.Core.Abstractions;
-using MASA.Lingua.Core.Compilation;
 using MASA.Lingua.Core.Domain;
 using MASA.Lingua.Core.Localization;
 using MASA.Lingua.Core.Publishing;
@@ -66,22 +65,6 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         Entries = [.. n.Entries]
     };
 
-    private static List<Project> CloneProjects(IEnumerable<Project> source) =>
-        source.Select(p => new Project
-        {
-            Id = p.Id,
-            Code = p.Code,
-            WriteKey = p.WriteKey,
-            DefaultCulture = p.DefaultCulture,
-            SupportedCultures = [.. p.SupportedCultures],
-            SharedNamespaceCodes = [.. p.SharedNamespaceCodes],
-            LastPublishedAt = p.LastPublishedAt,
-            LastPublishedVersionHash = p.LastPublishedVersionHash,
-            PublishPolicy = p.PublishPolicy.Clone(),
-            Namespaces = CloneNamespaces(p.Namespaces),
-            GlossaryTerms = [.. p.GlossaryTerms]
-        }).ToList();
-
     private static List<ProjectOverview> CloneOverviews(IEnumerable<ProjectOverview> source) =>
         source.Select(o => o with
         {
@@ -89,15 +72,9 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             PublishPolicy = o.PublishPolicy.Clone()
         }).ToList();
 
-    public async Task<IReadOnlyList<Project>> GetAllProjectsAsync(CancellationToken ct = default)
-    {
-        var data = await GetAllProjectsReadOnlyAsync(ct);
-        return CloneProjects(data);
-    }
-
     /// <summary>
-    /// <see cref="IProjectCatalog.GetAllProjectsReadOnlyAsync"/> 的实现：与克隆版共用同一次查询与缓存，
-    /// 只是命中缓存时直接交出共享快照（调用方承诺只读）。查询里的实体本就 AsNoTracking，
+    /// <see cref="IProjectCatalog.GetAllProjectsReadOnlyAsync"/> 的实现：命中缓存时直接交出共享快照
+    /// （调用方承诺只读）。查询里的实体本就 AsNoTracking，
     /// 仓储自身不会改它们；写入路径提交成功后递增版本号让缓存整体失效，旧快照随之变成孤儿对象。
     /// </summary>
     public async Task<IReadOnlyList<Project>> GetAllProjectsReadOnlyAsync(CancellationToken ct = default)
@@ -461,7 +438,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
         string key,
         string sourceText,
         string? context,
-        int? maxLength,
+        EntryMaxLengthUpdate maxLength,
         IDictionary<string, string>? translations = null,
         bool isAutoReported = false,
         TranslationStatus? status = null,
@@ -542,7 +519,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 Key = key,
                 SourceText = sourceText,
                 Context = context,
-                MaxLength = maxLength,
+                MaxLength = maxLength.IsSpecified ? maxLength.Value : null,
                 IsAutoReported = isAutoReported
             };
             db.TranslationEntries.Add(entry);
@@ -562,9 +539,10 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                     : ContextChange.EntryChanged;
                 entry.Context = context;
             }
-            if (maxLength.HasValue)
+            if (maxLength.IsSpecified)
             {
-                entry.MaxLength = maxLength;
+                // 长度上限只是校验约束：改了它不改写任何译文状态，超限由校验 / 发布门禁提示
+                entry.MaxLength = maxLength.Value;
             }
         }
 
@@ -758,7 +736,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
                 {
                     // 本次译文是基于另一版上下文生成的：它没有遵守当前上下文里的约束，只能进待复核
                     intended = TranslationStatus.NeedsReview;
-                    reviewComment = StaleContextComment;
+                    reviewComment = TranslationReviewComments.StaleContext;
                 }
                 else if (!acknowledgeIssues &&
                     intended is TranslationStatus.Approved or TranslationStatus.AiTranslated &&
@@ -893,7 +871,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
 
             tr.Status = TranslationStatus.NeedsReview;
-            tr.ReviewComment = StaleSourceComment;
+            tr.ReviewComment = TranslationReviewComments.StaleSource;
             marked++;
         }
 
@@ -920,7 +898,7 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             }
 
             tr.Status = TranslationStatus.NeedsReview;
-            tr.ReviewComment = StaleContextComment;
+            tr.ReviewComment = TranslationReviewComments.StaleContext;
             marked++;
         }
 
@@ -1029,12 +1007,6 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
 
         return flagged;
     }
-
-    /// <summary>源文案变更导致译文被置为待复核时写入的备注。</summary>
-    public const string StaleSourceComment = TranslationReviewComments.StaleSource;
-
-    /// <summary>上下文说明变更导致译文被置为待复核时写入的备注。</summary>
-    public const string StaleContextComment = TranslationReviewComments.StaleContext;
 
     public async Task<JsonImportResult> ImportJsonBundleAsync(
         string projectCode,
@@ -1925,32 +1897,6 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
             .ToList();
     }
 
-    public async Task<IReadOnlyList<TranslationLayer>> BuildTranslationLayersAsync(
-        string projectCode,
-        string targetCulture,
-        PublishContentMode? contentMode = null,
-        CancellationToken ct = default)
-    {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var project = await db.Projects
-            .Include(p => p.Namespaces)
-                .ThenInclude(n => n.Entries)
-                    .ThenInclude(e => e.Translations)
-            .AsSplitQuery()
-            .FirstOrDefaultAsync(p => p.Code == projectCode, ct)
-            ?? throw new InvalidOperationException($"Project '{projectCode}' not found.");
-
-        var sharedCodes = LinguaKeys.FoldAll(project.SharedNamespaceCodes);
-        var sharedNamespaces = await db.TranslationNamespaces
-            .Where(n => n.IsShared && sharedCodes.Contains(n.Code.ToLower()))
-            .Include(n => n.Entries)
-                .ThenInclude(e => e.Translations)
-            .AsSplitQuery()
-            .ToListAsync(ct);
-
-        return TranslationLayerBuilder.Build(project, sharedNamespaces, targetCulture, contentMode);
-    }
-
     /// <summary>保留产物内容（可回滚）的最近快照数；更早的快照只保留审计记录。</summary>
     public const int SnapshotContentRetention = 30;
 
@@ -2039,9 +1985,6 @@ public sealed class EfCoreLinguaRepository(IDbContextFactory<LinguaDbContext> db
 
         return new PublishSnapshotPage(items, total);
     }
-
-    public async Task<IReadOnlyList<PublishSnapshot>> GetPublishSnapshotsAsync(string projectCode, int take = 30, CancellationToken ct = default) =>
-        (await GetPublishSnapshotPageAsync(projectCode, skip: 0, take: take, ct)).Items;
 
     public async Task<PublishSnapshot?> GetPublishSnapshotAsync(string projectCode, Guid snapshotId, CancellationToken ct = default)
     {

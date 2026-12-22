@@ -85,9 +85,8 @@ pre.code {
 }
 .cell-input::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 
-/* 只读的格子只有含换行的译文（单行 input 装不下换行）：点它会打开侧栏编辑，用手形光标说明它可点，
-   而不是让它看起来像一个点不动的禁用框 */
-.cell-input[readonly] { cursor: pointer; }
+/* 只读的格子只有含换行的译文（单行 input 装不下换行）：只读展示，不提供编辑入口，光标保持默认而不是手形 */
+.cell-input[readonly] { cursor: default; }
 
 /* 空白的格子：虚线颜色再淡一档（有值的格子用 border-opacity 以上），配合「未翻译」占位符，扫一眼就能分出空格 */
 .cell.is-missing .cell-input { border-color: rgba(var(--m-theme-on-surface), var(--m-low-emphasis-opacity)); }
@@ -113,11 +112,13 @@ pre.code {
    min-height 24px = 标签（MChip Small）的高度，有没有标签这一行都一样高，键名的位置因此在各行一致。 */
 .lingua-key { display: flex; align-items: center; gap: 4px; min-height: 24px; white-space: nowrap; }
 
-/* 词条列第二行：上下文与约束（+ 长度上限），每行都占着这一行的位置，固定 16px 高。
+/* 词条列第二行：上下文与约束 + 长度上限，每行都占着这一行的位置，固定 16px 高。
    以前是默认收起、悬停整行才从 max-height:0 展开——鼠标一扫过表格，行就来回变高，译文输入框跟着上下抖。
    现在静止时只露出已填的内容（灰色小字，像副标题），空的就是一行空白；
    悬停整行 / 聚焦才显出虚线框和占位符，提示「这里能写」。显隐只改边框与占位符的颜色，不改任何尺寸。
-   输入框始终在 Tab 序列里。仍与译文格共用 .cell-input 的字体与过渡，只覆写尺寸 / 静止态外观。 */
+   输入框始终在 Tab 序列里。仍与译文格共用 .cell-input 的字体与过渡，只覆写尺寸 / 静止态外观。
+   长度上限与上下文同处这一行：前缀「长度 ≤」与上下文占位符一样静止时透明（只保留占位，不改尺寸），
+   悬停整行或聚焦时显出；有上限（.has-value = 已填内容）时常驻，后面的小输入框留空 = 不限制。 */
 .ctx-inline { display: flex; align-items: center; gap: 4px; height: 16px; }
 .ctx-input {
   flex: 1 1 auto; min-width: 0;
@@ -127,7 +128,11 @@ pre.code {
   color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity));
 }
 .ctx-input::placeholder { color: transparent; }
-.ctx-limit { flex: none; line-height: 16px; }
+.ctx-limit { flex: none; display: inline-flex; align-items: center; gap: 2px; line-height: 16px; white-space: nowrap; }
+.ctx-limit-input { flex: none; width: 5ch; }
+/* 前缀与已填上限常驻的对比度：前缀自身声明颜色，盖过父级 text--secondary 的继承（透明 = 不画字，但字号与宽度仍在，悬停不挪位） */
+.ctx-limit-label { color: transparent; transition: color 150ms ease; }
+.ctx-limit.has-value .ctx-limit-label { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 
 /* 四档外观，优先级从低到高：静止（无框、占位符透明）< 悬停整行（淡虚线 + 占位符）< 悬停输入框本身 < 聚焦（主色）。
    整行悬停的选择器特异度（0,3,2）比 .cell-input:hover / :focus（0,2,0）高，会盖掉它们，
@@ -136,6 +141,8 @@ pre.code {
 .lingua-matrix tbody tr:hover .ctx-input { border-color: rgba(var(--m-theme-on-surface), var(--m-border-opacity)); }
 .lingua-matrix tbody tr:hover .ctx-input::placeholder,
 .lingua-matrix tbody tr .ctx-input:focus::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
+.lingua-matrix tbody tr:hover .ctx-limit-label,
+.lingua-matrix tbody tr .ctx-limit:focus-within .ctx-limit-label { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 .lingua-matrix tbody tr .ctx-input:hover { border-color: rgba(var(--m-theme-on-surface), var(--m-high-emphasis-opacity)); }
 .lingua-matrix tbody tr .ctx-input:focus { border-color: rgb(var(--m-theme-primary)); outline-width: 1px; outline-offset: 0; }
 
@@ -143,6 +150,7 @@ pre.code {
 @media (hover: none) {
   .ctx-input { border-color: rgba(var(--m-theme-on-surface), var(--m-low-emphasis-opacity)); }
   .ctx-input::placeholder { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
+  .ctx-limit-label { color: rgba(var(--m-theme-on-surface), var(--m-medium-emphasis-opacity)); }
 }
 
 /* ---------- 启动占位：关闭预渲染后电路建立前的空白兜底。

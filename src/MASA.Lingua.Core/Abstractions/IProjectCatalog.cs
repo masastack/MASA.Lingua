@@ -60,15 +60,12 @@ public sealed record PublishSource(Project Project, IReadOnlyList<TranslationNam
 /// </summary>
 public interface IProjectCatalog
 {
-    Task<IReadOnlyList<Project>> GetAllProjectsAsync(CancellationToken ct = default);
-
     /// <summary>
-    /// <see cref="GetAllProjectsAsync"/> 的免克隆只读版：命中缓存时直接返回缓存里的共享快照，不做整库深克隆。
+    /// 全部项目的免克隆只读快照：命中缓存时直接返回缓存里的共享快照，不做整库深克隆。
     /// <para>
     /// 「只读」是硬约束：返回的对象图**归仓储缓存所有**，调用方绝不修改任何实体或集合 ——
     /// 改动会污染缓存并泄漏给其他调用方。适用「整库分析、只遍历不落笔」的场景
     /// （术语库全局作用域的命中分析：项目多、词条多时，每次进页面深克隆整库是纯粹的内存尖峰）。
-    /// 需要改动时请用 <see cref="GetAllProjectsAsync"/>（克隆版，对象图归调用方所有）。
     /// </para>
     /// </summary>
     Task<IReadOnlyList<Project>> GetAllProjectsReadOnlyAsync(CancellationToken ct = default);

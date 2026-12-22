@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using MASA.Lingua.Core.Abstractions;
@@ -536,7 +537,6 @@ public partial class Home
             _statusMessage = null;
             _pendingOverwrite = null;
             _pendingDelete = null;
-            ResetEntryEditor();
             _aiBusy = null;
             _view = MatrixView.Entries;
             ResetLoadedState();
@@ -978,13 +978,6 @@ public partial class Home
     private static string CoverageSummary(CultureCoverage c) =>
         $"{c.Culture}：已审核 {c.Approved}，AI 已译 {c.Ai}，待复核 {c.Review}，缺失 {c.Missing}，共 {c.Total} 条";
 
-    private static string SeverityCss(IssueSeverity severity) => severity switch
-    {
-        IssueSeverity.Error => "neg",
-        IssueSeverity.Warning => "warn",
-        _ => ""
-    };
-
     private static string SeverityLabel(IssueSeverity severity) => severity switch
     {
         IssueSeverity.Error => "错误",
@@ -1060,6 +1053,22 @@ public partial class Home
 
         _dataRevision++;
         return byId.Values.Where(e => !found.Contains(e.Id)).ToList();
+    }
+
+    /// <summary>
+    /// 单条词条保存 / 写回后的统一收尾：就地替换内存词条并增量重校验这一条；
+    /// 词条不在当前内存词条树里（<see cref="ReplaceEntriesInPlace"/> 返回未命中的词条）时退回全量重载 + 校验兜底。
+    /// </summary>
+    private async Task ApplySavedEntryAsync(TranslationEntry saved)
+    {
+        if (ReplaceEntriesInPlace([saved]).Count > 0)
+        {
+            await ReloadAndCheckAsync();
+        }
+        else
+        {
+            RecheckEntries([saved]);
+        }
     }
 
     /// <summary>按 Id 从内存词条树移除词条；命名空间因此变空时一并移除（与服务端删除行为一致，避免下拉框残留空项）。</summary>
@@ -1162,7 +1171,7 @@ public partial class Home
                 entry.Key,
                 IsSourceCulture(culture) ? newValue : entry.SourceText,
                 entry.Context,
-                entry.MaxLength,
+                EntryMaxLengthUpdate.Keep,
                 new Dictionary<string, string> { [culture] = newValue },
                 status: TranslationStatus.Approved,
                 acknowledgeIssues: true);
@@ -1170,28 +1179,18 @@ public partial class Home
         catch (Exception ex)
         {
             // 单元格的「保存」是显式动作，失败必须说清楚原因；抛出去会让整个电路断掉，用户看不到任何提示
-            ShowStatusError($"保存 [{EntryDisplayKey(entry)}] ({culture}) 失败：{ex.Message}");
-            Logger.LogError(ex, "保存译文失败：{Entry} / {Culture}", EntryDisplayKey(entry), culture);
+            ShowStatusError($"保存 [{EntryMatrix.DisplayKey(entry)}] ({culture}) 失败：{ex.Message}");
+            Logger.LogError(ex, "保存译文失败：{Entry} / {Culture}", EntryMatrix.DisplayKey(entry), culture);
             return;
         }
 
         // 就地替换内存词条（含校验降级 / stale 标记后的完整状态），只重校验这一条词条，不整库重拉、不全量重跑校验
-        if (ReplaceEntriesInPlace([saved]).Count > 0)
-        {
-            await ReloadAndCheckAsync();
-        }
-        else
-        {
-            RecheckEntries([saved]);
-        }
+        await ApplySavedEntryAsync(saved);
 
         _statusMessage = unchanged
-            ? $"已确认 [{EntryDisplayKey(entry)}] ({culture})，保留现译文，恢复为已审核，发布后将更新至静态 {culture}.json 文件。"
-            : $"已保存 [{EntryDisplayKey(entry)}] ({culture})，发布后将更新至静态 {culture}.json 文件。";
+            ? $"已确认 [{EntryMatrix.DisplayKey(entry)}] ({culture})，保留现译文，恢复为已审核，发布后将更新至静态 {culture}.json 文件。"
+            : $"已保存 [{EntryMatrix.DisplayKey(entry)}] ({culture})，发布后将更新至静态 {culture}.json 文件。";
     }
-
-    /// <summary>词条展示名：项目根（空命名空间）的词条不显示前缀，其余为「命名空间.Key」。</summary>
-    private static string EntryDisplayKey(TranslationEntry entry) => EntryMatrix.DisplayKey(entry);
 
     /// <summary>
     /// 行组件报告「这一行有没有未保存改动」：只在翻转时被调用（键击阶段不回调），
@@ -1230,96 +1229,63 @@ public partial class Home
             return;
         }
 
-        var targetProj = ScopeOf(entry);
-        var saved = await Repository.UpsertEntryAsync(
-            targetProj,
-            entry.NamespaceCode,
-            entry.Key,
-            entry.SourceText,
-            context,
-            entry.MaxLength);
-
-        if (ReplaceEntriesInPlace([saved]).Count > 0)
+        try
         {
-            await ReloadAndCheckAsync();
+            var saved = await Repository.UpsertEntryAsync(
+                ScopeOf(entry),
+                entry.NamespaceCode,
+                entry.Key,
+                entry.SourceText,
+                context,
+                EntryMaxLengthUpdate.Keep);
+
+            // 上下文变更会把已有的 AI 译文打回待复核，译文状态变了：必须重校验这一条，不能只刷新筛选
+            await ApplySavedEntryAsync(saved);
+
+            var flagged = saved.Translations.Count(
+                t => t.Status is TranslationStatus.NeedsReview && t.ReviewComment == TranslationReviewComments.StaleContext);
+            _statusMessage = flagged > 0
+                ? $"已保存 [{EntryMatrix.DisplayKey(entry)}] 的上下文与约束；{flagged} 条 AI 译文已标为待复核，请重新确认。"
+                : $"已保存 [{EntryMatrix.DisplayKey(entry)}] 的上下文与约束，将随下次 AI 翻译生效。";
+        }
+        catch (Exception ex)
+        {
+            // 单元格的编辑是显式动作，失败必须说清楚原因；抛出去会让整个电路断掉，用户看不到任何提示
+            ShowStatusError($"保存 [{EntryMatrix.DisplayKey(entry)}] 的上下文与约束失败：{ex.Message}");
+            Logger.LogError(ex, "保存上下文失败：{Entry}", EntryMatrix.DisplayKey(entry));
+        }
+    }
+
+    /// <summary>最大长度输入不合法时的提示（行内输入与新增词条表单共用）。</summary>
+    private const string MaxLengthValidationMessage = "最大长度必须是大于 0 的整数（留空表示不限制）。";
+
+    /// <summary>
+    /// 矩阵里直接编辑「最大长度」（上下文右侧的小输入框，失焦提交）：空 / 空白 = 不限制（清掉上限），
+    /// 非空必须是正整数；内容没变不落库。长度只是校验约束，改它不改写任何译文状态——
+    /// 超限由单条重校验（单元格备注 / 检查报告）与发布门禁提示。
+    /// </summary>
+    private async Task OnMaxLengthEditedAsync(TranslationEntry entry, string? raw)
+    {
+        var text = raw?.Trim() ?? string.Empty;
+        EntryMaxLengthUpdate update;
+        if (text.Length == 0)
+        {
+            update = EntryMaxLengthUpdate.Clear;
+        }
+        else if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+        {
+            update = EntryMaxLengthUpdate.Set(parsed);
         }
         else
         {
-            // 上下文变更会把已有的 AI 译文打回待复核，译文状态变了：必须重校验这一条，不能只刷新筛选
-            RecheckEntries([saved]);
-        }
-
-        var flagged = saved.Translations.Count(
-            t => t.Status is TranslationStatus.NeedsReview && t.ReviewComment == TranslationReviewComments.StaleContext);
-        _statusMessage = flagged > 0
-            ? $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束；{flagged} 条 AI 译文已标为待复核，请重新确认。"
-            : $"已保存 [{EntryDisplayKey(entry)}] 的上下文与约束，将随下次 AI 翻译生效。";
-    }
-
-    // ---- 编辑抽屉：一次改一条词条的各语种译文与上下文（含换行的译文只能在这里改） ----
-    private TranslationEntry? _editingEntry;
-    private IReadOnlyDictionary<string, string>? _editingDrafts;
-    private bool _entryEditorOpen;
-    private bool _entryEditorBusy;
-    private string? _entryEditorError;
-
-    /// <summary>
-    /// 抽屉的「会话号」：每次打开 +1。保存是异步的，用户可能在写库期间关掉抽屉又打开另一条词条，
-    /// 旧保存收尾时只能处理自己那一次会话，不能把新会话的抽屉关掉或写上旧的错误。
-    /// </summary>
-    private int _entryEditorSession;
-
-    private void OpenEntryEditor(TranslationEntry entry, IReadOnlyDictionary<string, string> drafts)
-    {
-        _editingEntry = entry;
-        _editingDrafts = drafts;
-        _entryEditorError = null;
-        _entryEditorSession++;
-        _entryEditorOpen = true;
-    }
-
-    /// <summary>
-    /// 关闭抽屉。保存进行中也照常关：SlideOver 自关（Esc / 遮罩）后必须同步回写 Open，页面若拒绝关闭，
-    /// 抽屉已经收起而页面仍认为它开着，之后再点那些格子就打不开了。保存失败时由 <see cref="OnEntryEditedAsync"/> 改走状态栏提示。
-    /// </summary>
-    private void CloseEntryEditor() => _entryEditorOpen = false;
-
-    /// <summary>清掉抽屉状态：范围切换（换项目 / 共享）后旧词条已不在页面上，抽屉也不该还开着。</summary>
-    private void ResetEntryEditor()
-    {
-        _entryEditorOpen = false;
-        _entryEditorBusy = false;
-        _entryEditorError = null;
-        _editingEntry = null;
-        _editingDrafts = null;
-        _entryEditorSession++;
-    }
-
-    /// <summary>
-    /// 抽屉保存：一次写入改过的语种与上下文（单次事务、单次校验），手工编辑即定稿，标记为已审核。
-    /// 失败时留在抽屉里显示原因，用户的输入不丢；成功后关闭抽屉并就地替换内存词条（矩阵行随之清空对应草稿）。
-    /// </summary>
-    private async Task OnEntryEditedAsync(EntryEdit edit)
-    {
-        if (_editingEntry is not { } opened || _entryEditorBusy)
-        {
+            ShowStatusError(MaxLengthValidationMessage);
             return;
         }
 
-        // 抽屉打开期间词条可能已被就地替换（AI 写回、矩阵里别的格子保存……）：以内存里最新的实例为准。
-        // 抽屉只提交「改过的语种」，没动的语种不会被打开时的旧快照覆盖。
-        var entry = _scopeEntries.FirstOrDefault(e => e.Id == opened.Id) ?? opened;
-        var session = _entryEditorSession;
-        _entryEditorBusy = true;
-        _entryEditorError = null;
-
-        string? newSource = null;
-        foreach (var (culture, text) in edit.Translations)
+        if (update.Value == entry.MaxLength)
         {
-            if (IsSourceCulture(culture))
-            {
-                newSource = text;
-            }
+            // 清空一个本来就没有上限的词条、或原样改回同一个数字：不落库（输入框由行组件按库里的值复位）
+            return;
         }
 
         try
@@ -1328,65 +1294,21 @@ public partial class Home
                 ScopeOf(entry),
                 entry.NamespaceCode,
                 entry.Key,
-                newSource ?? entry.SourceText,
-                edit.Context, // null = 上下文没改、保持原值；空串 = 清空
-                entry.MaxLength,
-                edit.Translations.Count > 0 ? new Dictionary<string, string>(edit.Translations, StringComparer.OrdinalIgnoreCase) : null,
-                status: TranslationStatus.Approved,
-                acknowledgeIssues: true);
+                entry.SourceText,
+                context: null,
+                update);
 
-            // 就地替换内存词条，只重校验这一条；与矩阵里直接保存同一条路径
-            if (ReplaceEntriesInPlace([saved]).Count > 0)
-            {
-                await ReloadAndCheckAsync();
-            }
-            else
-            {
-                RecheckEntries([saved]);
-            }
+            await ApplySavedEntryAsync(saved);
 
-            if (session == _entryEditorSession)
-            {
-                _entryEditorOpen = false;
-            }
-
-            var parts = new List<string>();
-            if (edit.Translations.Count > 0)
-            {
-                parts.Add($"{string.Join("、", edit.Translations.Keys)} 译文");
-            }
-
-            if (edit.Context is not null)
-            {
-                parts.Add("上下文与约束");
-            }
-
-            var flagged = edit.Context is null
-                ? 0
-                : saved.Translations.Count(
-                    t => t.Status is TranslationStatus.NeedsReview && t.ReviewComment == TranslationReviewComments.StaleContext);
-
-            _statusMessage = flagged > 0
-                ? $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}；{flagged} 条 AI 译文已标为待复核，请重新确认。"
-                : $"已保存 [{EntryDisplayKey(entry)}] 的{string.Join("、", parts)}"
-                  + (edit.Translations.Count > 0 ? "，发布后将更新至静态 JSON 文件。" : "，将随下次 AI 翻译生效。");
+            _statusMessage = saved.MaxLength is { } limit
+                ? $"已保存 [{EntryMatrix.DisplayKey(entry)}] 的长度限制（≤ {limit} 字符），检查报告与发布门禁将按新上限校验。"
+                : $"已清除 [{EntryMatrix.DisplayKey(entry)}] 的长度限制。";
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "编辑词条失败：{Entry}", EntryDisplayKey(entry));
-            if (session == _entryEditorSession && _entryEditorOpen)
-            {
-                // 抽屉还开着：原因就近显示在抽屉里（页面状态栏被抽屉遮罩盖着），输入原样保留，用户可以改了再试
-                _entryEditorError = $"保存失败：{ex.Message}";
-            }
-            else
-            {
-                ShowStatusError($"保存 [{EntryDisplayKey(entry)}] 失败：{ex.Message}");
-            }
-        }
-        finally
-        {
-            _entryEditorBusy = false;
+            // 单元格的编辑是显式动作，失败必须说清楚原因；抛出去会让整个电路断掉，用户看不到任何提示
+            ShowStatusError($"保存 [{EntryMatrix.DisplayKey(entry)}] 的长度限制失败：{ex.Message}");
+            Logger.LogError(ex, "保存长度限制失败：{Entry}", EntryMatrix.DisplayKey(entry));
         }
     }
 
@@ -1405,7 +1327,7 @@ public partial class Home
                 return string.Empty;
             }
 
-            var baseMessage = $"将删除词条 [{EntryDisplayKey(entry)}] 及其全部语种的译文，删除后不可恢复。";
+            var baseMessage = $"将删除词条 [{EntryMatrix.DisplayKey(entry)}] 及其全部语种的译文，删除后不可恢复。";
             var publishNote = "该词条会继续留在已发布的 JSON 里，直到下次发布才会移除。";
             return SharedImpactOf(entry) is { InheritingProjects: > 0 } impact
                 ? $"{baseMessage}它属于共享命名空间，{impact.InheritingProjects} 个项目正在继承它，删除后这些项目同样失去这条词条。{publishNote}"
@@ -1431,12 +1353,12 @@ public partial class Home
                 // 就地移除内存词条（含删空的命名空间），聚合结果（覆盖率 / 问题数）廉价重算，不整库重拉、不重跑校验
                 RemoveEntryInPlace(entry);
                 RebuildAfterCheck();
-                _statusMessage = $"已删除词条 [{EntryDisplayKey(entry)}]；重新发布后将从各语种的 JSON 文件中移除。";
+                _statusMessage = $"已删除词条 [{EntryMatrix.DisplayKey(entry)}]；重新发布后将从各语种的 JSON 文件中移除。";
             }
             else
             {
                 await ReloadAndCheckAsync();
-                ShowStatusError($"词条 [{EntryDisplayKey(entry)}] 不存在或已被删除，请刷新后重试。");
+                ShowStatusError($"词条 [{EntryMatrix.DisplayKey(entry)}] 不存在或已被删除，请刷新后重试。");
             }
         }
         finally
@@ -1450,6 +1372,12 @@ public partial class Home
         if (string.IsNullOrWhiteSpace(_newKey) || string.IsNullOrWhiteSpace(_newSourceText))
         {
             _statusMessage = "请完整填写词条 Key 与源语言文案。";
+            return;
+        }
+
+        if (_newMaxLength is <= 0)
+        {
+            _statusMessage = MaxLengthValidationMessage;
             return;
         }
 
@@ -1484,7 +1412,9 @@ public partial class Home
             savedKey,
             _newSourceText.Trim(),
             _newContext,
-            _newMaxLength,
+            _newMaxLength is { } newMaxLength
+                ? EntryMaxLengthUpdate.Set(newMaxLength)
+                : EntryMaxLengthUpdate.Keep, // 留空 = 不改（清空上限走行内输入框）
             new Dictionary<string, string> { [CurrentProject?.DefaultCulture ?? LinguaCultures.DefaultSourceCulture] = _newSourceText.Trim() });
 
         // 命名空间 / Key 忽略大小写：写法不同的同一词条走「更新」，库里保留首次创建时的写法。提示一句，免得维护者以为建了两条
@@ -1512,7 +1442,7 @@ public partial class Home
         _pendingScrollEntryId = saved.Id;
         _pageIndex = 0;
 
-        var message = $"{(existed ? "已更新" : "已保存")} [{EntryDisplayKey(saved)}]";
+        var message = $"{(existed ? "已更新" : "已保存")} [{EntryMatrix.DisplayKey(saved)}]";
         if (relaxedNote is not null)
         {
             message += $"；{relaxedNote}";
@@ -1833,7 +1763,7 @@ public partial class Home
     private sealed record PendingOverwrite(TranslationEntry Entry, IReadOnlyList<string> ApprovedCultures);
 
     private string OverwriteConfirmMessage => _pendingOverwrite is { } pending
-        ? $"「{EntryDisplayKey(pending.Entry)}」的 {string.Join("、", pending.ApprovedCultures)} 译文已人工审核，重新翻译会用 AI 结果覆盖它们，且不可撤销。"
+        ? $"「{EntryMatrix.DisplayKey(pending.Entry)}」的 {string.Join("、", pending.ApprovedCultures)} 译文已人工审核，重新翻译会用 AI 结果覆盖它们，且不可撤销。"
         : string.Empty;
 
     /// <summary>
@@ -1891,17 +1821,17 @@ public partial class Home
             var action = overwrite ? "重新翻译" : "补全";
             if (outcome.Failure is not null)
             {
-                Toasts.Error($"「{EntryDisplayKey(entry)}」AI {action}未完成：{outcome.Failure}{DescribeSavedPart(outcome)}");
+                Toasts.Error($"「{EntryMatrix.DisplayKey(entry)}」AI {action}未完成：{outcome.Failure}{DescribeSavedPart(outcome)}");
                 return;
             }
 
             if (outcome.Generated == 0)
             {
-                Toasts.Success($"「{EntryDisplayKey(entry)}」各语种译文都已就绪，没有需要{action}的内容。");
+                Toasts.Success($"「{EntryMatrix.DisplayKey(entry)}」各语种译文都已就绪，没有需要{action}的内容。");
                 return;
             }
 
-            Toasts.Success($"「{EntryDisplayKey(entry)}」AI 已{action} {outcome.Generated} 项译文" +
+            Toasts.Success($"「{EntryMatrix.DisplayKey(entry)}」AI 已{action} {outcome.Generated} 项译文" +
                            (outcome.NeedsReview > 0 ? $"，其中 {outcome.NeedsReview} 项违反规则/术语库，已标为「待复核」。" : "。"));
         }
         finally
