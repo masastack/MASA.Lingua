@@ -555,8 +555,7 @@ else
                                  Value="@_previewCulture" ValueChanged="OnPreviewCultureChanged"
                                  Dense Outlined HideDetails="true" Class="lingua-preview-culture" aria-label="预览语种" />
                         <MSpacer />
-                        @* 走管理后台自己的导出入口（SSO 登录）：浏览器导航带不了 X-Lingua-Key，
-                           指向公开的 /api/v1 端点会在配置了 Lingua:Distribution:WriteApiKey 后返回 401 *@
+                        @* 走管理后台自己的 SSO 导出入口（浏览器下载完整语种 ZIP）；公开的 /api/v1 导出端点已移除 *@
                         <MButton Outlined Href="@($"/admin/projects/{Uri.EscapeDataString(project.Code)}/export-zip")" target="_blank" rel="noopener">下载全语种 ZIP</MButton>
                     </div>
 

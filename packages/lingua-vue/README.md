@@ -1,6 +1,6 @@
 # @lingua/vue
 
-Lightweight Vue 3 i18n adapter for [MASA.Lingua](../../README.md): fixed `{culture}.json` static bundles, ETag/304 negotiation, and hot updates over SSE — plus the `lingua-sync` CLI for build-time pulls, bulk imports and CI checks.
+Lightweight Vue 3 i18n adapter for [MASA.Lingua](../../README.md): fixed `{culture}.json` static bundles, ETag/304 negotiation, and hot updates over SSE — plus the `lingua-sync` CLI for build-time pulls and CI checks.
 
 [中文文档（完整接入指南）](../../docs/integration/vue.md)
 
@@ -67,7 +67,6 @@ Zero-dependency build-time / CI tool (Node 18+):
 
 ```bash
 npx lingua-sync pull    # fetch published bundles, write {culture}.json + lingua.lock.json
-npx lingua-sync push    # import a legacy locales directory as a draft (default namespace: common)
 npx lingua-sync check   # coverage / placeholder checks + source-code key scan
 ```
 
@@ -80,7 +79,7 @@ Common options (also settable in `lingua.config.json`):
 | `--cultures a,b` | — | Restrict to these cultures |
 | `--out <dir>` | — | Local bundle directory (default `src/locales`) |
 
-`push` adds `--dir` (source locales directory) and `--publish` (publish immediately, subject to the publish gate); `check` adds `--remote`, `--src`, `--min-coverage` and glossary checks. Full reference: `lingua-sync --help` and [docs/integration/cli.md](../../docs/integration/cli.md).
+`check` adds `--remote`, `--src`, `--min-coverage` and glossary checks. Full reference: `lingua-sync --help` and [docs/integration/cli.md](../../docs/integration/cli.md).
 
 ## Development
 

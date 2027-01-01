@@ -1,3 +1,8 @@
+using System.Text.Json;
+using Masa.BuildingBlocks.StackSdks.Config;
+using Masa.BuildingBlocks.StackSdks.Config.Models;
+using Masa.Contrib.Caching.Distributed.StackExchangeRedis;
+using Masa.Contrib.Configuration.ConfigurationApi.Dcc;
 using Masa.Contrib.Configuration.ConfigurationApi.Dcc.Options;
 using Masa.Contrib.StackSdks.Caller;
 using Masa.Contrib.StackSdks.Config;
@@ -8,97 +13,75 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace MASA.Lingua.Server.Startup;
 
 /// <summary>
-/// 启动期解析管理后台 OIDC Authority（SSO 域名）。
+/// MASA Stack 启动引导：初始化平台 DCC 配置与 MasaStackConfig，合并 DCC 项目配置与宿主本地配置并回填，
+/// 最后解析管理后台 SSO Authority 并注册 PM 客户端。
 /// <para>
-/// 取值优先级：<c>Auth:Authority</c> 显式覆盖 → DCC 公共配置（MasaStackConfig.GetSsoDomain）→ 启动失败。
-/// 覆盖分支只服务两个真实场景：自动化测试宿主与 DCC 不可达时的本地调试；生产不配置该键即自动走 DCC。
+/// Authority 优先级：<c>Auth:Authority</c> 显式覆盖（仅测试宿主 / 离线调试）→ DCC 公共配置（GetSsoDomain）→ 启动失败。
 /// </para>
 /// </summary>
 public static class MasaStackStartup
 {
     /// <summary>显式覆盖键（测试宿主 / 离线调试）。生产留空即走 DCC。</summary>
-    public const string OverrideKey = "Auth:Authority";
+    private const string OverrideKey = "Auth:Authority";
 
     /// <summary>DCC 连接段（与 masa.specdoc 的 appsettings 结构一致）。</summary>
-    public const string DccSectionName = "DCC";
+    private const string DccSectionName = "DCC";
+
+    /// <summary>DCC 项目配置对象名（内容映射到宿主 <c>Lingua</c> 配置节）。</summary>
+    internal const string ProjectConfigObjectName = "AppSettings";
 
     /// <summary>
-    /// 解析并返回非空的 SSO 站点根地址（已去掉末尾 <c>/</c>）。缺失即抛出可执行的启动失败异常。
+    /// 初始化 Masa Stack 配置并返回非空的 SSO 站点根地址（已去掉末尾 <c>/</c>）。缺失即抛出可执行的启动失败异常。
     /// </summary>
     /// <remarks>
-    /// 副作用：走 DCC 分支时会把宿主本地配置源整体迁移走（MasaStackConfig 的已知行为），
-    /// 因此调用前必须快照、调用后原样加回内存源，否则 <c>Auth:ClientId</c> 等本地段读空。
-    /// 本方法内部完成「快照 → 初始化 → 回填」三步，调用方不得在此之前读取 <c>Auth:*</c> 配置段。
+    /// <c>AddMasaStackConfigAsync</c> 会把本地配置源迁进 Masa 配置根（<c>Local:</c> 前缀），宿主 <c>builder.Configuration</c>
+    /// 原键将读空；因此先快照本地生效配置，初始化后叠加 DCC <c>AppSettings</c>（映射为 <c>Lingua</c> 节）与数据库连接串再回填。
+    /// 调用方不得在调用前绑定 <c>Auth:*</c> / <c>Lingua:*</c> 等业务配置。
     /// </remarks>
     public static async Task<string> InitializeAsync(WebApplicationBuilder builder)
     {
-        var overridden = builder.Configuration[OverrideKey];
+        string? overridden = builder.Configuration[OverrideKey];
         if (!string.IsNullOrWhiteSpace(overridden))
         {
             return Normalize(overridden);
         }
 
-        var dccOptions = builder.Configuration.GetSection(DccSectionName).Get<DccOptions>();
+        DccOptions? dccOptions = builder.Configuration.GetSection(DccSectionName).Get<DccOptions>();
         if (dccOptions is null || string.IsNullOrWhiteSpace(dccOptions.ManageServiceAddress))
         {
             throw new InvalidOperationException(
                 $"SSO Authority 未解析：{OverrideKey} 未配置，且 {DccSectionName}:ManageServiceAddress 缺失。"
-                + $"管理后台强制 SSO 登录（无匿名模式）。请配置 {DccSectionName} 段"
-                + "（ManageServiceAddress / RedisOptions / Secret / AppId / Environment / Cluster），"
+                + $"管理后台强制 SSO 登录（无匿名模式）。请配置 {DccSectionName} 引导配置"
+                + "（ManageServiceAddress / AppId；Redis 与密钥由平台 ConfigMap masastack 的 REDIS / DCC_SECRET 注入），"
                 + $"或仅限本地调试时用 {OverrideKey}（环境变量 Auth__Authority）显式覆盖。");
         }
 
-        if (dccOptions.RedisOptions is null || dccOptions.RedisOptions.Servers.Count == 0)
-        {
-            throw new InvalidOperationException(
-                $"{DccSectionName}:RedisOptions 未配置 —— MasaStackConfig 需要 Redis 连接"
-                + "（Servers / DefaultDatabase / Password）才能拉取 DCC 公共配置。");
-        }
+        ApplyPlatformConfiguration(builder.Configuration, dccOptions);
 
-        var localConfigSnapshot = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        Flatten(builder.Configuration, localConfigSnapshot, prefix: "");
+        Dictionary<string, string?> localConfigSnapshot = builder.Configuration.AsEnumerable()
+            .Where(pair => pair.Value is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
 
+        // 显式传入 dccOptions 时 SDK 不会使用 project/app 推导 AppId，枚举实参仅作占位（init 默认 false）。
         await builder.Services.AddMasaStackConfigAsync(
             MasaStackProject.TSC, MasaStackApp.WEB, dccOptions: dccOptions);
 
-        // 回填宿主本地配置：AddMasaStackConfigAsync 会把本地数据源迁进 Masa 配置根，
-        // 不回填则 Auth:ClientId / Lingua:* 等本地段在 Options 绑定时读空。
-        builder.Configuration.AddInMemoryCollection(localConfigSnapshot);
+        IMasaStackConfig masaStackConfig = builder.Services.GetMasaStackConfig();
+        IConfiguration dccAppSettingsSection = builder.Services
+            .GetMasaConfiguration()
+            .ConfigurationApi
+            .GetDefault()
+            .GetSection(ProjectConfigObjectName);
+        string connectionString = ResolveLinguaConnectionString(masaStackConfig);
 
-        var masaStackConfig = builder.Services.GetMasaStackConfig();
+        // 回填本地生效配置 + DCC 业务配置，保证后续 Auth:* / Lingua:* 绑定读到正确来源；
+        // 数据库连接串以 DCC 公共配置为准，在合并末尾写入权威值。
+        Dictionary<string, string?> effectiveConfig = BuildEffectiveConfiguration(
+            dccAppSettingsSection, localConfigSnapshot, connectionString);
+        builder.Configuration.AddInMemoryCollection(effectiveConfig);
 
-        var pmClientId = builder.Configuration["Auth:ClientId"] ?? "MASA_STACK";
-        var ssoDomain = masaStackConfig.GetSsoDomain();
-
-        // 显式注册 ITokenGenerater（必须先于 AddPmClient，后者的 TryAddScoped 见已存在即跳过）。
-        // PM 清单是平台级数据，统一用应用身份（client_credentials，按 ExpiresIn 缓存），不依赖当前请求/用户：
-        // SDK 默认的「透传入站 Authorization」在 Blazor 里没有可透传的头，而 SDK 自带的 ClientTokenGenerater
-        // 在有 HttpContext 时会走透传分支，同样不可靠。
-        // 注册为单例：「未命中单飞」闸门必须跨作用域才有效（SDK 的 TokenProvider 工厂是 scoped，
-        // 每个 PM 调用都会新建 scope 解析它）；生成器自身没有任何 scoped 依赖。
-        builder.Services.TryAddSingleton<ITokenGenerater>(sp => new PmClientTokenGenerater(
-            sp.GetRequiredService<IHttpClientFactory>(),
-            sp.GetRequiredService<IMemoryCache>(),
-            sp.GetRequiredService<ILogger<PmClientTokenGenerater>>(),
-            pmClientId,
-            ssoDomain,
-            ["MasaStack"]));
-
-        // token 请求用的命名客户端：不注册则落 HttpClient 默认 100s 超时，SSO 黑洞时整条 PM 链路被它拖死。
-        // 内网正常亚秒级，3s 已极宽松；取小于 PM 整链超时（默认 5s，见 PmProjectDirectory）的值，
-        // 让「SSO 慢/挂」先以明确的 token 失败日志呈现，而不是笼统的整体超时。
-        builder.Services.AddHttpClient("lingua-pm-client-token")
-            .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(3));
-
-        // PM 客户端（顶栏项目切换器的数据源）：域名与 SSO 同源解析（DCC 公共配置），
-        // 必须排在 AddMasaStackConfigAsync 之后 —— 该步骤会迁移配置数据源，此前注册会在错误的配置根上解析域名。
-        // callerAction 里的 UseClientAuthentication 负责把 AuthenticationService 中间件挂到 PM caller 上
-        // （token 从上面的 ITokenGenerater 解析），并设置 SSO 地址等静态配置。
-        builder.Services.AddPmClient(
-            () => masaStackConfig.GetPmServiceDomain(),
-            callerAction: callerBuilder => callerBuilder.UseClientAuthentication(
-                pmClientId, ssoDomain));
-
+        string pmClientId = builder.Configuration["Auth:ClientId"] ?? "MASA_STACK";
+        string? ssoDomain = masaStackConfig.GetSsoDomain();
         if (string.IsNullOrWhiteSpace(ssoDomain))
         {
             throw new InvalidOperationException(
@@ -107,23 +90,114 @@ public static class MasaStackStartup
                 + $"以及 {DccSectionName}:Environment / Cluster / Secret 是否指向正确环境。");
         }
 
+        // 必须先于 AddPmClient（其默认 TokenGenerater 为 TryAdd，见已注册即跳过）。
+        // PM 清单用应用身份（client_credentials）而非用户 token（Blazor 电路无入站头可透传）；
+        // 单例保证「未命中单飞」闸门跨作用域生效，且自身不依赖任何 scoped 服务。
+        builder.Services.TryAddSingleton<ITokenGenerater>(sp => new PmClientTokenGenerater(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<IMemoryCache>(),
+            sp.GetRequiredService<ILogger<PmClientTokenGenerater>>(),
+            pmClientId,
+            ssoDomain,
+            ["MasaStack"]));
+
+        // token 请求超时须小于 PM 整链超时（默认 5s），避免 SSO 黑洞把整条 PM 链路拖到默认 100s。
+        builder.Services.AddHttpClient(PmClientTokenGenerater.HttpClientName)
+            .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(3));
+
+        // PM 域名与 SSO 同源解析自 DCC 公共配置，必须在 AddMasaStackConfigAsync 之后注册。
+        builder.Services.AddPmClient(
+            () => masaStackConfig.GetPmServiceDomain(),
+            callerAction: callerBuilder => callerBuilder.UseClientAuthentication(pmClientId, ssoDomain));
+
         return Normalize(ssoDomain);
     }
 
-    private static string Normalize(string authority) => authority.Trim().TrimEnd('/');
-
-    /// <summary>把配置递归摊平成 <c>a:b:c = value</c>，用于事后回填内存配置源。</summary>
-    private static void Flatten(IConfiguration configuration, Dictionary<string, string?> target, string prefix)
+    /// <summary>
+    /// 使用平台标准 ConfigMap（masastack）注入的 <c>REDIS</c> JSON 和 <c>DCC_SECRET</c> 构建 DCC 引导配置。
+    /// </summary>
+    internal static void ApplyPlatformConfiguration(IConfiguration configuration, DccOptions dccOptions)
     {
-        foreach (var child in configuration.GetChildren())
+        string? raw = configuration["REDIS"];
+        if (string.IsNullOrWhiteSpace(raw))
         {
-            var key = prefix.Length == 0 ? child.Key : $"{prefix}:{child.Key}";
-            if (child.Value is not null)
-            {
-                target[key] = child.Value;
-            }
-
-            Flatten(child, target, key);
+            throw new InvalidOperationException(
+                "REDIS 环境变量未配置 —— 需在 Deployment 中注入平台标准 ConfigMap masastack。");
         }
+
+        RedisModel redis = JsonSerializer.Deserialize<RedisModel>(raw)
+            ?? throw new InvalidOperationException("REDIS 环境变量不是合法的平台 Redis 配置。");
+
+        // 原地更新以保留 DCC 节配置的 SyncTimeout，仅覆盖平台下发的 Redis 坐标与密码。
+        RedisConfigurationOptions redisOptions = dccOptions.RedisOptions ??= new RedisConfigurationOptions();
+        redisOptions.Servers = [new RedisServerOptions(redis.RedisHost, redis.RedisPort)];
+        redisOptions.DefaultDatabase = redis.RedisDb;
+        redisOptions.Password = redis.RedisPassword ?? string.Empty;
+
+        string? environment = configuration["MASA_ENVIRONMENT"];
+        if (string.IsNullOrWhiteSpace(environment))
+        {
+            environment = configuration["ASPNETCORE_ENVIRONMENT"];
+        }
+
+        if (!string.IsNullOrWhiteSpace(environment))
+        {
+            dccOptions.Environment = environment;
+        }
+
+        dccOptions.ConfigObjectSecret = dccOptions.PublicSecret = configuration["DCC_SECRET"];
     }
+
+    /// <summary>
+    /// 从 DCC 公共配置 <c>$public.DefaultConfig</c> 的 <c>CONNECTIONSTRING</c> + <c>SUFFIX_IDENTITY</c>
+    /// 获取 Lingua 的 PostgreSQL 连接串（库名 <c>lingua</c> 或 <c>lingua_&lt;suffix&gt;</c>）。
+    /// </summary>
+    internal static string ResolveLinguaConnectionString(IMasaStackConfig masaStackConfig)
+    {
+        const string hint =
+            "请检查 DCC 公共配置 $public.DefaultConfig 的 CONNECTIONSTRING（PostgreSQL 模型）与 SUFFIX_IDENTITY，"
+            + "并确认 DCC:Environment/Cluster 指向正确环境。";
+
+        try
+        {
+            string? connectionString = masaStackConfig.GetConnectionString("lingua");
+            if (!string.IsNullOrWhiteSpace(connectionString))
+            {
+                return connectionString;
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"解析 Lingua 数据库连接串失败：GetConnectionString 读取或解析 CONNECTIONSTRING 异常。{hint}", ex);
+        }
+
+        throw new InvalidOperationException(
+            $"解析 Lingua 数据库连接串失败：CONNECTIONSTRING 未配置或 GetConnectionString(\"lingua\") 返回空值。{hint}");
+    }
+
+    /// <summary>
+    /// 合并 DCC 项目配置对象 <c>AppSettings</c>（映射到 <c>Lingua</c> 节）、宿主本地配置快照与数据库连接串：
+    /// DCC 项目配置打底，本地环境变量 / User Secrets 覆盖，数据库连接串以 DCC 公共配置为准。
+    /// </summary>
+    internal static Dictionary<string, string?> BuildEffectiveConfiguration(
+        IConfiguration dccAppSettingsSection,
+        IReadOnlyDictionary<string, string?> localConfigSnapshot,
+        string databaseConnectionString)
+    {
+        Dictionary<string, string?> merged = dccAppSettingsSection
+            .AsEnumerable(makePathsRelative: true)
+            .Where(pair => pair.Value is not null)
+            .ToDictionary(pair => $"Lingua:{pair.Key}", pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+
+        foreach (KeyValuePair<string, string?> pair in localConfigSnapshot)
+        {
+            merged[pair.Key] = pair.Value;
+        }
+
+        merged["Lingua:Database:ConnectionString"] = databaseConnectionString;
+        return merged;
+    }
+
+    private static string Normalize(string authority) => authority.Trim().TrimEnd('/');
 }

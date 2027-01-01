@@ -28,6 +28,9 @@ public sealed class PmClientTokenGenerater(
     string ssoDomain,
     string[] scopes) : ITokenGenerater
 {
+    /// <summary>token 请求命名客户端：超时在启动期单独配置。</summary>
+    internal const string HttpClientName = "lingua-pm-client-token";
+
     private const string ClientTokenCacheKey = "lingua.pm.client-token";
 
     /// <summary>token 的提前作废余量：避免「刚好卡在过期线上」的请求被网关拒绝。</summary>
@@ -94,7 +97,7 @@ public sealed class PmClientTokenGenerater(
         // 若日志停在「获取 token」后无下文直至 PM 整链超时，即可断定 SSO 地址是黑洞（挂起无异常可抛）。
         logger.LogInformation("向 SSO 请求 client_credentials token：客户端 {ClientId}，地址 {Address}", clientId, address);
 
-        using var client = httpClientFactory.CreateClient("lingua-pm-client-token");
+        using var client = httpClientFactory.CreateClient(HttpClientName);
 
         var tokenTask = client.RequestClientCredentialsTokenAsync(new ClientCredentialsTokenRequest
         {

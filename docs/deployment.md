@@ -9,13 +9,23 @@ Production checklist for deploying the Lingua server. Client SDK deployment is c
 | Item | Requirement | Notes |
 |---|---|---|
 | Runtime | .NET 10 | server closure (`Server` / `Storage.*` / `AI`) targets net10 |
-| Database | PostgreSQL (only) | connection string from `Lingua:Database:ConnectionString` (or `ConnectionStrings:LinguaDb`) |
+| Database | PostgreSQL (only) | DCC branch resolves it via `MasaStackConfig.GetConnectionString("lingua")` from `$public.DefaultConfig` `CONNECTIONSTRING` + `SUFFIX_IDENTITY`; offline/tests use local `Lingua:Database:ConnectionString` (or `ConnectionStrings:LinguaDb`) |
 | Replicas | **single instance** | publish cache, manifest stats and SSE broadcast are in-process state; multi-replica deploys silently break (see [architecture](architecture.md#single-instance-constraint)) |
 | Bundle directory | `Lingua:BundleDirectory` (default `{ContentRoot}/App_Data/i18n`) | restart-recovery mirror only, never exposed publicly (`/i18n/*` always goes through the distribution endpoints) |
 | Admin auth | SSO login (mandatory) | `Auth:ClientId` + DCC (`DCC` section; MasaStackConfig resolves the SSO domain); startup fails otherwise. `Auth:Authority` overrides for tests/offline debugging only |
 | HTTPS | required for the admin UI | terminate TLS at your ingress + `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` |
 
-Secrets are never committed: the repo's appsettings leave the database connection string and the DCC Redis password empty. Inject them at deploy time via environment variables (`Lingua__Database__ConnectionString`, `DCC__RedisOptions__Password`); local development uses `dotnet user-secrets`.
+Secrets and internal addresses are never committed: the repository keeps a single `appsettings.json` with only non-sensitive DCC identifiers and endpoint defaults, and contains no database connection string, DCC Redis host/port/database, or secret fields (`RedisOptions:Password`, `ConfigObjectSecret`, `Secret`, `PublicSecret`). DCC bootstrap configuration reads the production platform ConfigMap `masastack` (injected as environment variables `REDIS` and `DCC_SECRET`); for local development run `scripts/init-dev-secrets.ps1` to populate .NET User Secrets (or `dotnet user-secrets set ... --project src/MASA.Lingua.Server`).
+
+## Configuration sources (DCC)
+
+- **DCC branch** (when `Auth:Authority` is not set):
+  - **Database connection string**: resolved by `MasaStackConfig.GetConnectionString("lingua")` from DCC public configuration `$public.DefaultConfig`. `CONNECTIONSTRING` must be a PostgreSQL model (`DbType: "PostgreSql"`, with `Server`, `Port`, `UserId`, `Password`) and `SUFFIX_IDENTITY` selects the database name `lingua` or `lingua_<suffix>` (e.g. `lingua_staging`). Missing, unparseable or empty results fail at startup.
+  - **AI configuration**: loaded from the DCC project configuration object `AppSettings` (app id is `lingua_server`, overridable via `DCC:AppId` / `DCC__AppId`; `DCC:ConfigObjects` includes `AppSettings`; published per `Environment`/`Cluster`), shaped as `{ "AI": { "Endpoint": "...", "ModelId": "...", ... } }` and mapped to the host `Lingua` configuration section at startup. Local `Lingua__AI__*` environment variables or User Secrets override AI settings.
+  - **DCC bootstrap reads the platform ConfigMap `masastack` directly** (it must be injected into the Deployment as environment variables): the `REDIS` JSON (`RedisHost`/`RedisPort`/`RedisDb`/`RedisPassword`) builds the DCC Redis connection and `DCC_SECRET` is used as `ConfigObjectSecret` / `PublicSecret`. `Environment` reads `MASA_ENVIRONMENT` first and then `ASPNETCORE_ENVIRONMENT` (matching the platform SDK), and `Cluster` defaults to `Default`; Lingua only keeps non-sensitive defaults (`DCC:ManageServiceAddress`, `DCC:AppId`, `DCC:ConfigObjects`, `DCC:RedisOptions:SyncTimeout`) and no longer reads `DCC__RedisOptions__*` / `DCC__ConfigObjectSecret`; only application variables such as `ASPNETCORE_ENVIRONMENT` and `ASPNETCORE_FORWARDEDHEADERS_ENABLED` need to be added.
+- **Offline/test branch** (`Auth:Authority` set, DCC skipped): database connection string comes from `Lingua__Database__ConnectionString` (or `ConnectionStrings__LinguaDb`), and AI settings can still be overridden via `Lingua__AI__*`.
+- **Rollout order**: first verify/publish `CONNECTIONSTRING`/`SUFFIX_IDENTITY` and project object `AppSettings` in the target DCC environment, confirm the Deployment injects the `masastack` ConfigMap containing `REDIS` and `DCC_SECRET`, then deploy the new image. DCC bootstrap fails at startup if the platform ConfigMap is missing.
+- **Credential rotation**: removing secrets from the repository does not revoke leaked values. Rotate the previously leaked PostgreSQL and DCC Redis passwords and evaluate rotating `ConfigObjectSecret`; update the PostgreSQL password in DCC public `CONNECTIONSTRING` (shared with other platform services, so coordinate the window and verify `SUFFIX_IDENTITY` selects the right database). Values written by `scripts/init-dev-secrets.ps1` are for offline debugging/`dotnet ef` design-time only.
 
 ## Container image
 
@@ -60,7 +70,7 @@ Unhandled exceptions produce a minidump in `/data/dumps` and a `crash.log` in `/
 
 ## AI translation (optional)
 
-The admin UI's "AI fill" / "AI re-translate" actions call an OpenAI-compatible Chat Completions endpoint configured under `Lingua:AI` (environment variables `Lingua__AI__*`). A failure is always shown with the model, host and reason; nothing is written and no local fallback text is generated.
+The admin UI's "AI fill" / "AI re-translate" actions call an OpenAI-compatible Chat Completions endpoint configured under `Lingua:AI` (DCC project config object `AppSettings`, section `AI`, mapped to `Lingua:AI`; locally overridable via `Lingua__AI__*`). A failure is always shown with the model, host and reason; nothing is written and no local fallback text is generated.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -73,8 +83,10 @@ The admin UI's "AI fill" / "AI re-translate" actions call an OpenAI-compatible C
 
 ### Dedicated translation model (Hy-MT3)
 
+DCC project config object `AppSettings` contents (or local overrides via `Lingua__AI__Endpoint` etc.):
+
 ```json
-{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } } }
+{ "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } }
 ```
 
 - Deploy the model on the endpoint first and check that it appears in `GET /v1/models` of the very `Endpoint` you configured (same host *and* port — a model served on another port of the same machine does not count); until then every AI action fails with a visible `404`.
@@ -107,8 +119,9 @@ The site exposes an MCP endpoint at `/mcp` (HTTP transport) so an AI IDE can cre
 ## Access model
 
 - Machine-facing **read** endpoints (`/i18n/*`, manifest, glossary, SSE) are anonymous and CORS-open (`Access-Control-Allow-Origin: *`, `ETag` exposed). Deploy on a trusted network; published bundles are public by design.
-- **Write** endpoints are separate controls: project create/delete and import are network-gated (keep the port off the public internet); missing-key telemetry and the MCP tools require the project write key.
-- The admin UI (`/`, `/glossary`, `/import-export`) requires SSO login — independent of the machine endpoints.
+- The public `/api/v1` machine write endpoints (project create/delete, `import-json`, `export-zip`) have been removed. Manual writes (create project, import JSON, edit/publish, download all cultures ZIP) go through the SSO-protected admin UI; `GET /admin/projects/{project}/export-zip` is protected by the admin SSO policy.
+- Missing-key telemetry (`POST /api/v1/telemetry/missing-keys`) and `/mcp` use the per-project **write key** stored in the database (`X-Lingua-Key`); view or reset it in the admin UI's "接入密钥" panel.
+- The admin UI (`/`, `/glossary`, `/import-export`) requires SSO login — separate from the machine read endpoints and project write keys.
 
 ## CI/CD topology
 

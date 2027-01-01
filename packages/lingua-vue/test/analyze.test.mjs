@@ -76,9 +76,9 @@ test('analyze：代码里用到却不存在 / 存在却没用到，动态前缀�
 });
 
 test('parseArgs 支持 --a b、--a=b、布尔开关与位置参数', () => {
-  const a = parseArgs(['push', '--dir', 'x', '--default-ns=common', '--publish']);
-  assert.deepEqual(a._, ['push']);
-  assert.equal(a.dir, 'x');
-  assert.equal(a['default-ns'], 'common');
-  assert.equal(a.publish, 'true');
+  const a = parseArgs(['check', '--src', 'x', '--min-coverage=95', '--strict']);
+  assert.deepEqual(a._, ['check']);
+  assert.equal(a.src, 'x');
+  assert.equal(a['min-coverage'], '95');
+  assert.equal(a.strict, 'true');
 });

@@ -9,13 +9,23 @@ Lingua 服务端的生产部署清单。客户端 SDK 的部署见[接入指南]
 | 项 | 要求 | 说明 |
 |---|---|---|
 | 运行时 | .NET 10 | 服务端依赖闭包（`Server` / `Storage.*` / `AI`）单目标 net10 |
-| 数据库 | PostgreSQL（唯一支持） | 连接串来自 `Lingua:Database:ConnectionString`（或 `ConnectionStrings:LinguaDb`） |
+| 数据库 | PostgreSQL（唯一支持） | DCC 分支由公共配置 `$public.DefaultConfig` 的 `CONNECTIONSTRING` + `SUFFIX_IDENTITY` 经 `MasaStackConfig.GetConnectionString("lingua")` 生成；离线/测试用本地 `Lingua:Database:ConnectionString`（或 `ConnectionStrings:LinguaDb`） |
 | 副本数 | **单实例** | 发布缓存、manifest 统计与 SSE 广播都是进程内状态；多副本会静默出错（见[架构](architecture.zh-CN.md#单实例约束)） |
 | 发布产物目录 | `Lingua:BundleDirectory`（默认 `{ContentRoot}/App_Data/i18n`） | 只用于重启恢复，不对公网暴露（`/i18n/*` 永远走分发端点） |
 | 管理后台认证 | SSO 强制登录 | `Auth:ClientId` + DCC（`DCC` 段，MasaStackConfig 自动解析 SSO 域名），任一缺失即启动失败；`Auth:Authority` 仅限测试/离线调试覆盖 |
 | HTTPS | 管理后台必须 | 在 ingress 终止 TLS + `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` |
 
-凭据不入仓库：仓库内各 appsettings 的数据库连接串与 DCC Redis 密码一律留空，部署时用环境变量注入（`Lingua__Database__ConnectionString`、`DCC__RedisOptions__Password`），本地开发用 `dotnet user-secrets` 提供。
+凭据与内网地址不入仓库：仓库内只保留一个 `appsettings.json`，其中只保留非敏感的 DCC 应用标识与端点默认值，不包含数据库连接串、DCC Redis 主机/端口/库号，也不包含 `RedisOptions:Password`、`ConfigObjectSecret`、`Secret`、`PublicSecret` 等密钥字段。DCC 引导配置直接复用线上平台标准 ConfigMap `masastack`（注入环境变量 `REDIS` 与 `DCC_SECRET`）；本地开发运行 `scripts/init-dev-secrets.ps1` 写入 .NET User Secrets，或手动 `dotnet user-secrets set ... --project src/MASA.Lingua.Server`。
+
+## 配置来源（DCC）
+
+- **DCC 分支**（未配置 `Auth:Authority` 时）：
+  - **数据库连接串**：由 `MasaStackConfig.GetConnectionString("lingua")` 从 DCC 公共配置 `$public.DefaultConfig` 生成。`CONNECTIONSTRING` 必须为 PostgreSQL 模型（`DbType: "PostgreSql"`，含 `Server`/`Port`/`UserId`/`Password`），库名按 `SUFFIX_IDENTITY` 拼为 `lingua` 或 `lingua_<suffix>`（如 `lingua_staging`）。`CONNECTIONSTRING` 缺失、无法解析或结果为空会在启动期报错。
+  - **AI 配置**：来自 DCC 项目配置对象 `AppSettings`（`DCC:AppId` 为 `lingua_server`，`DCC:ConfigObjects` 含 `AppSettings`；按 `Environment`/`Cluster` 发布），结构为 `{ "AI": { "Endpoint": "...", "ModelId": "...", ... } }`，启动时映射到宿主 `Lingua` 配置节。本地环境变量 `Lingua__AI__*` 或 User Secrets 可覆盖 AI 配置。
+  - **DCC 引导配置直接读取平台标准 ConfigMap `masastack`**（必须作为环境变量注入 Deployment）：`REDIS` JSON（`RedisHost`/`RedisPort`/`RedisDb`/`RedisPassword`）用于构建 DCC Redis 连接，`DCC_SECRET` 用作 `ConfigObjectSecret` / `PublicSecret`。`Environment` 优先取 `MASA_ENVIRONMENT`、其次取 `ASPNETCORE_ENVIRONMENT`（与平台 SDK 默认解析一致），`Cluster` 默认 `Default`；Lingua 只保留 `DCC:ManageServiceAddress`、`DCC:AppId`、`DCC:ConfigObjects`、`DCC:RedisOptions:SyncTimeout` 等非敏感默认值，不再读取 `DCC__RedisOptions__*` / `DCC__ConfigObjectSecret`，只需额外配置 `ASPNETCORE_ENVIRONMENT`、`ASPNETCORE_FORWARDEDHEADERS_ENABLED` 等应用变量。
+- **离线/测试分支**（设置 `Auth:Authority` 跳过 DCC）：数据库连接串来自环境变量/User Secrets 的 `Lingua__Database__ConnectionString`（或 `ConnectionStrings__LinguaDb`），AI 配置同样可用 `Lingua__AI__*` 覆盖。
+- **发布顺序**：先在 DCC 确认目标环境的公共配置 `CONNECTIONSTRING`/`SUFFIX_IDENTITY` 并发布项目配置对象 `AppSettings`，同时确认 Deployment 已注入含 `REDIS` 与 `DCC_SECRET` 的 `masastack` ConfigMap，再部署/重启新镜像；否则 DCC 引导会启动失败。
+- **凭据轮换**：移除仓库明文不会撤销已泄露凭据。需轮换历史中出现过的 PostgreSQL 与 DCC Redis 密码，并评估轮换 `ConfigObjectSecret`；PostgreSQL 新密码写入 DCC 公共配置 `CONNECTIONSTRING` 会影响使用同一公共配置的平台服务，请与平台/运维协调窗口，并确认 `SUFFIX_IDENTITY` 指向正确库。本地 `scripts/init-dev-secrets.ps1` 写入 User Secrets 的值仅用于离线调试/`dotnet ef` 设计时。
 
 ## 容器镜像
 
@@ -60,7 +70,7 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 
 ## AI 翻译（可选）
 
-管理后台的「AI 补全」「AI 重新翻译」会调用 `Lingua:AI` 配置的 OpenAI 兼容 Chat Completions 端点（环境变量 `Lingua__AI__*`）。调用失败一律带着模型、主机与原因显示出来，不写入任何译文，也不会用本地内容兜底。
+管理后台的「AI 补全」「AI 重新翻译」会调用 `Lingua:AI` 配置的 OpenAI 兼容 Chat Completions 端点（DCC 项目配置对象 `AppSettings` 的 `AI` 节，映射为 `Lingua:AI`，本地可用环境变量 `Lingua__AI__*` 覆盖）。调用失败一律带着模型、主机与原因显示出来，不写入任何译文，也不会用本地内容兜底。
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -73,8 +83,10 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 
 ### 专用翻译模型（Hy-MT3）
 
+DCC 项目配置对象 `AppSettings` 内容（本地覆盖用 `Lingua__AI__Endpoint` 等环境变量）：
+
 ```json
-{ "Lingua": { "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } } }
+{ "AI": { "Endpoint": "http://<host>:1234/v1", "ModelId": "hy-mt3-7b-mlx" } }
 ```
 
 - 先在端点上部署该模型，并确认它出现在所配置端点自己的 `GET /v1/models` 里（主机和端口都要一致——同一台机器另一个端口上的模型不算）；在此之前所有 AI 操作都会以可见的 404 失败。
@@ -107,8 +119,9 @@ ENV DOTNET_GCDynamicAdaptationMode=0   # DAC 启发式在尖峰式分配下反�
 ## 访问模型
 
 - 机器**读**端点（`/i18n/*`、manifest、术语库、SSE）匿名且 CORS 全开（`Access-Control-Allow-Origin: *`，暴露 `ETag`）。请部署在受控网段；发布产物公开是设计决定。
-- **写**端点独立控制：项目创建/删除与导入靠网段管控（端口不要对公网开放）；缺词上报与 MCP 工具要求项目写密钥。
-- 管理后台（`/`、`/glossary`、`/import-export`）强制 SSO 登录——与机器端点是两套体系。
+- 公开 `/api/v1` 机器写端点（项目创建/删除、`import-json`、`export-zip`）已移除。人工写操作（创建项目、导入 JSON、编辑/发布、下载全语种 ZIP）统一走管理后台 SSO；`GET /admin/projects/{project}/export-zip` 受管理后台 SSO 策略保护。
+- 缺词上报（`POST /api/v1/telemetry/missing-keys`）与 `/mcp` 工具使用数据库中的**项目写密钥**（`X-Lingua-Key`）；每个项目一把，在管理后台「接入密钥」面板查看/重置。
+- 管理后台（`/`、`/glossary`、`/import-export`）强制 SSO 登录——与机器读端点/项目写密钥是不同体系。
 
 ## CI/CD 拓扑
 

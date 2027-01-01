@@ -3,12 +3,11 @@
  * lingua-sync：Lingua 平台的构建期 / CI 命令行工具（零依赖，Node 18+）。
  *
  *   lingua-sync pull                      拉取线上已发布版本，写 {culture}.json 与 lingua.lock.json
- *   lingua-sync push --dir src/locales    把存量 locales 导入平台（草稿）
  *   lingua-sync check --remote            完成度 / 占位符 / 代码 key 扫描
  *
  * 详细选项见 lingua-sync --help。
  */
-import { HELP, check, parseArgs, pull, push, resolveConfig } from '../lib/cli.mjs';
+import { HELP, check, parseArgs, pull, resolveConfig } from '../lib/cli.mjs';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -24,9 +23,6 @@ async function main() {
   switch (command) {
     case 'pull':
       await pull(cfg);
-      break;
-    case 'push':
-      await push(cfg, args);
       break;
     case 'check': {
       const result = await check(cfg, args);

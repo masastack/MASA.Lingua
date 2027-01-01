@@ -1,14 +1,13 @@
 # lingua-sync 命令行
 
-> English summary: `lingua-sync` is a zero-dependency Node 18+ CLI shipped with `@lingua/vue` — `pull` (build-time fallback bundles), `push` (bulk import) and `check` (CI completeness/placeholder/glossary checks). Chinese reference below.
+> English summary: `lingua-sync` is a zero-dependency Node 18+ CLI shipped with `@lingua/vue` — `pull` (build-time fallback bundles) and `check` (CI completeness/placeholder/glossary checks). Chinese reference below.
 
 随 `@lingua/vue` 一起提供（`packages/lingua-vue/bin/lingua-sync.mjs`），Node ≥ 18，**不依赖 Vue**
-（构建期拉兜底包与前端框架无关）。三个命令：
+（构建期拉兜底包与前端框架无关）。两个命令：
 
 | 命令 | 作用 |
 |---|---|
 | `pull` | 把线上**已发布**版本拉到本地目录，写 `lingua.lock.json`（构建期兜底包） |
-| `push` | 把存量的 `{culture}.json` 导入平台（**只写草稿**，除非 `--publish`） |
 | `check` | 完成度 / 占位符一致性 / 源码 key 扫描 / 术语遵循检查（CI 用，不需要服务端也能跑一半） |
 
 ## 运行
@@ -50,7 +49,7 @@ npx lingua-sync check --remote
   "cultures": ["zh-CN", "en-US", "ja-JP"],   // 可选：只处理这些语种
   "out": "src/locales",                       // 可选：本地语言包目录
   "src": "src",                               // 可选：check 扫描的源码目录
-  "defaultCulture": "zh-CN",                  // 可选：项目的默认语种（源文案语种）：check 的基准语种；push 时随第一个文件提交，缺省取 manifest / lingua.lock.json
+  "defaultCulture": "zh-CN",                  // 可选：check 的基准语种；缺省取 manifest / lingua.lock.json
   "dynamicKeyPrefixes": ["order.status."]     // 可选：动态拼接 key 的前缀白名单
 }
 ```
@@ -60,8 +59,7 @@ npx lingua-sync check --remote
 | `--endpoint` | `LINGUA_ENDPOINT` | 服务地址（不配默认 `http://localhost:5000`） |
 | `--project` | `LINGUA_PROJECT` | 项目编码 |
 | `--cultures a,b` | `LINGUA_CULTURES` | 只处理这些语种（逗号分隔，也可在配置文件里写成数组） |
-| `--default-culture` | — | 项目默认语种（词条源文案的语种）。`check`：完成度的基准语种，缺省按 manifest（`--remote`）或 `lingua.lock.json` 的 `defaultCulture` 推断；`push`：随第一个文件提交给服务端并把该语种的文件排最前，见 [push](#push导入存量语言包) |
-| `--key <密钥>` | `LINGUA_WRITE_KEY` | 写密钥，仅 `push` 用：服务端配置了 `Lingua:Distribution:WriteApiKey` 时必填，见 [push](#push导入存量语言包)。**不会**从 `lingua.config.json` 读取 |
+| `--default-culture` | — | `check` 的基准语种（词条源文案的语种），缺省按 manifest（`--remote`）或 `lingua.lock.json` 的 `defaultCulture` 推断 |
 | `--out <dir>` | — | 本地语言包目录，默认 `src/locales` |
 | `--src <dir>` | — | `check` 扫描的源码目录，默认 `src` |
 | `--config <file>` | — | 配置文件，默认 `./lingua.config.json` |
@@ -84,45 +82,7 @@ lingua-sync pull
   不再逐语种请求。
 - 用途：作为 Vue 的 `staticBundles`（见 [vue.md](vue.md)）、Blazor Wasm 的 `wwwroot/i18n/` 兜底、或 .NET 项目的 `i18n/` 离线初始包。
 - 构建流水线里先 `pull` 再打包，这样产物里的文案和发布版本对应，且平台临时不可用时应用仍能显示。
-- 需要「与线上完全一致的快照」时用 `pull`，**不要**用 `GET …/export-zip`——后者导出的是数据库当前编辑状态（含未发布草稿）。
-
-## push：导入存量语言包
-
-```bash
-lingua-sync push --dir src/locales      # 只写草稿
-lingua-sync push --dir src/locales --default-ns ''   # 顶层扁平 key 归入项目根（发布成 JSON 根级裸 key）
-lingua-sync push --dir src/locales --publish         # 导入后立即发布（受发布门禁约束）
-lingua-sync push --dir src/locales --default-culture en-US   # 同时指定默认语种（项目还没有词条时才能定）
-```
-
-- **目标项目必须已经在平台里存在**，`push` 不会创建项目（对不存在的项目服务端返回 404；脚本化接入可先调
-  `POST /api/v1/projects/{项目}?defaultCulture=…` 幂等创建，见 [README](README.md)）。
-- 服务端**默认**不对导入设密钥，此时 `push` 不需要任何凭据（项目写密钥只用于服务端 SDK 的缺词上报），能否推送取决于服务端是否可达。
-  如果服务端配置了共享写密钥 `Lingua:Distribution:WriteApiKey`（见 [README 的访问策略](README.md)），`push` 必须带上它：
-
-  ```bash
-  # 推荐：环境变量（CI 里放进 secret），不会出现在进程列表 / shell 历史里
-  LINGUA_WRITE_KEY=... lingua-sync push --dir src/locales
-  # 或命令行参数（本机临时使用）
-  lingua-sync push --dir src/locales --key ...
-  ```
-
-  没带返回 `HTTP 401`、密钥不对返回 `HTTP 403`，报错信息里会提示怎么补。密钥只来自 `--key` / `LINGUA_WRITE_KEY`，
-  **不要**写进会提交到仓库的 `lingua.config.json`（CLI 也不会读那里）。这把共享密钥不是项目的写密钥，两者不通用。
-- 顶层扁平 key 的归属命名空间由 `--default-ns` 决定，**默认 `common`**。平铺错误码这类要发布成
-  JSON 根级裸 key 的词条，必须显式传 `--default-ns ''`（留空 = 项目根）——放进 `common` 会发布成嵌套对象，平铺 key 永远命不中。
-- **默认语种与导入顺序**：配置了 `--default-culture`（或配置文件的 `defaultCulture`）时，`push` 会把它的文件**排在最前**，
-  其余按文件名字母序，并且只在**第一个**请求里带上 `defaultCulture`。项目还没有词条就直接定为该默认语种；与项目现有默认语种相同是空操作；
-  项目已有词条且不一致 → `HTTP 409`，**本次不写入任何数据**，报错里会写明服务端当前的默认语种。没配置就不带这个参数，沿用服务端现有默认语种
-  （新建项目是 `zh-CN`），文件按字母序。目录里没有默认语种的文件时 `push` 会先提示一次。
-- **导入顺序不影响结果**：先导入非默认语种、后补默认语种，已导入的译文不会被标成待复核（服务端只在补齐源文案时对齐基线）。
-  日志里会看到「为 N 条词条补齐了源文案」；全部导完后若仍有词条没有默认语种的源文案，会提示一次，补导入对应文件即可。
-- `--publish` 只在导入顺序的**最后一个**文件上生效（多语种时前面几个文件只导入）。
-- 导入请求体上限 10MB（单个语种文件超限服务端返回 413），超大文件请拆分。
-- 导入一律按「已审核」入库；占位符 / 长度 / HTML / 术语校验只做统计提示（导入结果里的 `flaggedIssues` 条数），
-  `--publish` 时发布门禁拦截就只导入不发布，并输出 `publishBlockedReason`。
-- 导入一个平台还没有的语种文件，会自动把这个语种加到项目的语种里（`LinguaCultures.Resolve` 校验，`en-us` / `zh_CN`
-  这类写法会规范回已有代码，不会凭空造语种）。
+- 需要与线上完全一致的快照时用 `pull`（manifest 的 ETag 对应已发布产物）；导入存量语言包、导出全语种 ZIP 在管理后台（SSO 登录）完成，公开 `import-json` / `export-zip` 写端点已移除。
 
 ## check：完成度与一致性检查
 
@@ -161,8 +121,7 @@ lingua-sync check --strict             # 有警告也算失败
 对本地 Lingua 服务、在一个含 `src/App.vue` 的目录下实际运行：
 
 - `pull` 写出三个语种文件和 `lingua.lock.json`；再次 `pull` 因 manifest 304 直接返回「已是最新版本」；
-- `push` 导入成功并写库，`--default-ns ''` 的平铺 key 发布在 JSON 根级；
-- `check` 在本地文件与 `--remote` 两种模式下都能给出完成度与 key 扫描结果。
+- `check` 在本地文件与 `--remote` 两种模式下都能给出完成度与 key 扫描结果（`--remote` 读取已发布产物与 glossary）。
 
 `packages/lingua-vue/test/` 下有 `analyze.test.mjs` 与 `glossary.test.mjs` 覆盖检查逻辑的纯函数部分
 （`node --test`）。**没有验证**：CI 里接真实仓库跑 `check` 的完整流水线。

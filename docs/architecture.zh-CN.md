@@ -83,14 +83,10 @@ flowchart LR
 | `GET /api/v1/bundles/{project}/{culture}` | 同一内容的兼容路由。 |
 | `GET /api/v1/projects/{project}/manifest` | 版本指纹、已发布语种、默认语种。首次发布前 404。 |
 | `GET /api/v1/projects/{project}/glossary` | 生效术语库（全局 + 项目），带 ETag。 |
-| `GET /api/v1/projects/{project}/export-zip` | **当前编辑状态**（含未发布草稿）的全部语种。 |
 | `GET /api/v1/stream?project={project}` | SSE：发布/回滚事件，15s 心跳，`retry: 3000`，`Last-Event-ID` 补发各项目最近一次发布。 |
-| `POST /api/v1/projects/{project}` | 幂等创建项目骨架；新建时返回写密钥。可选 `?defaultCulture=` 指定新项目的源文案语种（项目已存在且默认语种不同 → `409` 并带当前默认语种；语种代码不合法 → `400`）。 |
-| `DELETE /api/v1/projects/{project}` | 级联删除（词条、术语、发布历史），同时清除该项目的内存发布缓存与磁盘发布产物。 |
-| `POST /api/v1/projects/{project}/import-json` | 草稿导入（`publish=true` 时立即发布）；上限 10MB。导入顺序不影响结果（先导非默认语种、后补默认语种，已导入的译文不会被标成「待复核」）。可选 `defaultCulture` 只在项目还没有词条时生效（否则 `409`，不写入任何数据）。 |
 | `POST /api/v1/telemetry/missing-keys` | 缺词上报；需项目写密钥（`X-Lingua-Key`）；仅服务端 SDK。 |
 
-**访问策略**：读端点匿名，写端点与管理后台独立控制——见[部署](deployment.zh-CN.md#访问模型)与[接入指南](integration/README.md)（含可选的 `WriteApiKey` 门禁与项目编码规则）。
+**访问策略**：读端点匿名；缺词上报与 `/mcp` 使用数据库中的项目写密钥（`X-Lingua-Key`）；人工写操作（创建项目、导入 JSON、编辑/发布、下载全语种 ZIP）走管理后台 SSO。公开的 `/api/v1` 创建/删除项目、`import-json`、`export-zip` 写端点与可选的共享写密钥门禁已移除——详见[部署](deployment.zh-CN.md#访问模型)与[接入指南](integration/README.md)。
 
 **SSE 只承载「变了」的信号，不承载内容**：载荷含项目编码、各语种 ETag 与 `versionHash`；内容永远由客户端自己拉取。因此事件丢失、重复、乱序只影响延迟、不影响正确性——.NET SDK 另有空闲间隔对账兜底。
 

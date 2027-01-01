@@ -45,21 +45,24 @@ builder.Host.UseSerilog((context, _, loggerConfiguration) => loggerConfiguration
         fileSizeLimitBytes: 50 * 1024 * 1024,
         flushToDiskInterval: TimeSpan.FromSeconds(1)));
 
+// 平台配置（DCC/MasaStackConfig）必须先初始化：DCC 分支会解析
+// Lingua:Database:ConnectionString（公共配置 CONNECTIONSTRING + SUFFIX_IDENTITY）并加载项目配置对象 AppSettings（映射到 Lingua 节，含 AI）。
+// 该步骤会改写配置数据源，必须排在 DB/AI 绑定与所有 Auth:* 绑定之前；
+// 离线/测试可用 Auth:Authority 显式覆盖（此时跳过 DCC，本地配置/环境变量接管 Lingua:*）。
+var authority = await MasaStackStartup.InitializeAsync(builder);
+var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+
 // 内存采样：30s 采一次，只在工作集相对上次落日志的值变化 ≥30MB 时记一条（首条为基线）；
 // 稳态不刷屏，OOMKilled 后仍能靠它回放死亡前的内存曲线。
 builder.Services.Configure<MemorySamplerOptions>(builder.Configuration.GetSection(MemorySamplerOptions.SectionName));
 builder.Services.AddHostedService<MemorySamplerService>();
 
-// 只支持 PostgreSQL，连接串来自 Lingua:Database:ConnectionString
+// 只支持 PostgreSQL：DCC 分支由公共配置 CONNECTIONSTRING + SUFFIX_IDENTITY 生成，
+// 离线/测试分支来自本地配置/环境变量 Lingua:Database:ConnectionString。
 builder.Services.AddSingleton<BundleCompiler>();
 builder.Services.AddLinguaEfCoreStorage(builder.Configuration);
 
 builder.Services.AddLinguaAi(builder.Configuration);
-
-// 分发写端点（创建/删除/导入/导出）的可选共享密钥门禁（Lingua:Distribution:WriteApiKey）：
-// 留空 = 匿名放行（内网受控网段部署的既有默认）；配置后写端点必须携带匹配的 X-Lingua-Key，防端口误暴露公网后被任意写入。
-builder.Services.Configure<LinguaDistributionOptions>(
-    builder.Configuration.GetSection(LinguaDistributionOptions.SectionName));
 
 // 静态文件 {culture}.json 发布器与 SSE 广播器（发布通知的唯一实时通道）
 builder.Services.AddSingleton<LinguaSseBroadcaster>();
@@ -96,7 +99,7 @@ builder.Services.AddScoped<ToastService>();
 // 管理后台 UI 组件库：AddMasaBlazor 注册内置 light / dark 两套主题。
 builder.Services.AddMasaBlazor();
 
-// 跨域：内网部署，前端（Vue / Blazor Wasm）与服务端分属不同来源，读发布产物、上报缺失词条、导入都是浏览器直连，
+// 跨域：内网部署，前端（Vue / Blazor Wasm）与服务端分属不同来源，读发布产物、上报缺失词条都是浏览器直连，
 // 因此统一全放开；没有 Cookie 凭据参与，不需要 AllowCredentials。
 builder.Services.AddCors(options =>
 {
@@ -105,12 +108,6 @@ builder.Services.AddCors(options =>
         .AllowAnyHeader()
         .WithExposedHeaders("ETag"));
 });
-
-// 管理后台鉴权：SSO 强制登录（Cookie 会话 + OIDC challenge），无匿名模式。
-// Authority 由 DCC（MasaStackConfig）解析，缺失即启动失败；本地调试/测试用 Auth:Authority 显式覆盖。
-// 该步骤会改写配置数据源，必须排在所有 Auth:* 绑定之前。
-var authority = await MasaStackStartup.InitializeAsync(builder);
-var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
 
 // DataProtection 密钥持久化：认证 cookie 与 OIDC correlation/nonce 状态由密钥加密 ——
 // 不持久化时容器重启后密钥全部重生成，所有管理后台会话失效、进行中的 OIDC 登录作废
@@ -156,6 +153,8 @@ builder.Services.AddDataProtection()
 builder.Services.AddSingleton<IXmlRepository>(sp =>
     new LinguaXmlKeyRepository(keysDirectory, sp.GetRequiredService<ILoggerFactory>()));
 
+// 管理后台鉴权：SSO 强制登录（Cookie 会话 + OIDC challenge），无匿名模式。
+// Authority 由上方 DCC（MasaStackConfig）解析，测试/离线调试用 Auth:Authority 覆盖。
 builder.Services.AddLinguaAuth(authOptions, authority);
 
 // 级联参数，缺失时 AuthorizeRouteView 直接抛异常（而不是降级为匿名渲染）。
