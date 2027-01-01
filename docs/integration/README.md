@@ -11,7 +11,7 @@
 | MASA 后端服务（MASA Framework I18n：`I18n.T` / `II18n<T>`） | [aspnetcore.md](aspnetcore.md#masa-framework-i18n-桥接) | `MASA.Lingua.SDK.MasaI18n`（`AddLinguaMasaI18n` + `UseLinguaI18n`） | 发布后错误码等实时热更新，调用点零改动；默认语种跟随平台 |
 | MASA Blazor 前端（Masa.Blazor `T()`，如 MFE 子应用） | [aspnetcore.md](aspnetcore.md#masa-blazor-接入) | `MASA.Lingua.SDK.MasaBlazor`（`AddLinguaForMasaBlazor`） | 两种模式：独立应用启动拉一次、刷新页面生效；与 `AddLinguaMasaI18n` 同宿主时自动改用共享 store，跟随 SSE / 对账热更新 |
 | .NET MAUI / Blazor Hybrid / WPF 等客户端应用 | [maui.md](maui.md) | `MASA.Lingua.SDK.Maui` | 启动与回到前台时同步，界面自动刷新 |
-| 构建期（拉取兜底包、导入存量、CI 检查） | [cli.md](cli.md) | `lingua-sync`（`pull` / `push` / `check`） | — |
+| 构建期（拉取兜底包、CI 检查） | [cli.md](cli.md) | `lingua-sync`（`pull` / `check`） | — |
 
 > 除 MAUI 与 Masa.Blazor 外，文档里的写法都在真实的示例工程里编译、运行并对着一个 Lingua 服务端验证过。
 > MAUI 的核心逻辑有自动化测试（`tests/MASA.Lingua.Tests/MauiClientTests.cs`，27 条），但 MAUI 专有部分
@@ -52,8 +52,8 @@
 两个项目同时继承全局共享命名空间 `common` / `errors`，可以用来看「共享层继承」的合并效果（发布产物里它们是子对象，
 与根级裸 key 互不干扰）；平台还内置了 3 条演示术语（Lingua / 工作台 / 结算）用于术语强制。
 
-> 种子只对**空库**生效。之前版本播过种、且把词条放在 `errors` 命名空间下的库，需要删掉这两个项目后重建
-> （`DELETE /api/v1/projects/{项目}` 删除、`POST …/{项目}` 重建；或走「导入 JSON」并把 `defaultNs` 留空、手工清理旧词条），不会自动迁移。
+> 种子只对**空库**生效。之前版本播过种、且把词条放在 `errors` 命名空间下的库，需要清理这两个项目后重建
+> （在管理后台/数据库清理旧项目，再用管理后台「导入 JSON」把 `defaultNs` 留空并重建），不会自动迁移。公开的项目删除/创建/导入 HTTP 端点已移除。
 
 ## 服务端要求（部署方）
 
@@ -65,11 +65,9 @@
 
 管理后台没有「项目与接入」页面：项目清单以 **MASA Stack PM** 为准（项目编码 = 应用在 PM 里的 Identity），项目、语种、默认语种都是平台里的配置：
 
-- 项目配置的初始化有两条路：PM 里已有、Lingua 里还没有配置的应用，在管理后台选中后点「创建多语言配置」；
-  或者全程脚本化 `POST /api/v1/projects/{项目}`（幂等创建骨架，新建时返回生成的写密钥）→ 导入 → 发布。
-- **默认语种在创建时就定好**：它是词条**源文案**所用的语种（也是译文缺失时的回退语种）。脚本里用
-  `POST /api/v1/projects/{项目}?defaultCulture=en-US`，管理后台创建横幅里有同样的「默认语种」选择；不指定就是 `zh-CN`。
-  项目一旦有了词条就不能再通过创建 / 导入接口改它（已有词条的源文案不会随之迁移，要改请到「词条矩阵 → 更多 → 语种设置」），
+- 项目配置在**管理后台**初始化：PM 里已有、Lingua 里还没有配置的应用，在管理后台选中后点「创建多语言配置」，再在导入页导入 JSON、编辑并发布。公开的项目创建/删除与导入导出 HTTP 端点已移除，不再支持匿名脚本化创建/导入。
+- **默认语种在创建时就定好**：它是词条**源文案**所用的语种（也是译文缺失时的回退语种）。管理后台创建横幅里有「默认语种」选择；不指定就是 `zh-CN`。
+  项目一旦有了词条就不能再改默认语种（已有词条的源文案不会随之迁移，要改请到「词条矩阵 → 更多 → 语种设置」），
   所以源语言不是中文的项目一开始就要指定。
 - 业务端只需要知道**项目编码**（例如内置示例 `auth-web-staging`）和 **Lingua 服务地址**。
 - 业务端代码里**没有**语种列表和默认语种的配置项。平台启用了哪些语种、默认语种是什么，由
@@ -86,30 +84,13 @@ GET {服务地址}/i18n/{项目}/{culture}.json              # 带强 ETag，未
 GET {服务地址}/api/v1/bundles/{项目}/{culture}          # 同上内容的兼容路由，支持 ?format=flat
 GET {服务地址}/api/v1/projects/{项目}/manifest          # 版本指纹 + 已发布语种 + 默认语种
 GET {服务地址}/api/v1/projects/{项目}/glossary          # 生效术语库（全局 + 项目，同名项目覆盖；带 ETag）
-GET {服务地址}/api/v1/projects/{项目}/export-zip        # 导出**当前编辑状态**（含未发布草稿）的全部语种 zip，支持 ?format=flat
 GET {服务地址}/api/v1/stream?project={项目}             # SSE：发布 / 回滚时推送，15s 心跳，retry: 3000
-POST {服务地址}/api/v1/projects/{项目}?defaultCulture=  # 幂等创建项目骨架；新建返回写密钥，已存在则 200 不改配置；defaultCulture 可选（见下）
-DELETE {服务地址}/api/v1/projects/{项目}                # 删除项目（词条/术语/发布历史级联清除；服务端的发布缓存与磁盘产物一并清理，同名重建后需重新发布才有 manifest）
 POST {服务地址}/api/v1/telemetry/missing-keys           # 缺失词条上报，请求体 { projectCode, culture, items }；需写密钥（仅服务端 SDK）
-POST {服务地址}/api/v1/projects/{项目}/import-json?culture=&defaultNs=&defaultCulture=&publish=   # 导入草稿，publish=true 时立即发布；请求体上限 10MB，超限 413
 ```
 
-> `export-zip` 与 `manifest` / `{culture}.json` 的数据来源不同：前者取数据库**当下的编辑状态**（管理员显式导出，
-> 用于备份 / 迁移 / 交回业务仓库），后两者只出**已发布**内容。需要「和线上完全一致」的导出时请用
-> `lingua-sync pull`（按 manifest 的 ETag 拉发布产物），不要用 export-zip。
->
-> `import-json` 的 `defaultNs` **不传或留空 = 项目根命名空间**（顶层扁平 key 发布成 JSON 根级裸 key）。
-> 只有 `lingua-sync push` 这个 CLI 包了一层「默认 `common`」的便捷值，直接调 HTTP 端点时没有那个默认值。
->
-> **`defaultCulture`（创建与导入两个端点都有，可选）**：缺省 = 不指定，保持项目现有默认语种（新建项目是 `zh-CN`）。
-> 指定时与现有默认语种相同是空操作；不同则只有项目**还没有任何词条**时才会改（创建时直接建成该默认语种，且它排在语种列表首位；
-> 导入时随这次导入一起生效，并把它补进语种列表）。项目已有词条 → `409`，响应体带当前的 `defaultCulture`，**本次不写入任何数据**；
-> 语种代码写错（ICU 不认识）→ `400`。共享命名空间的词条不算项目自己的词条。
->
-> **导入顺序不影响结果**：先导入非默认语种时，这些词条的源文案暂时为空（源未知），占位符 / 长度 / 术语校验要等源文案补齐后才能做；
-> 之后导入默认语种补齐源文案，已导入的译文只对齐源文案基线，**不会**被标成「待复核」（只有改写一个已知的源文案才会）。
-> 响应里的 `sourceFilled`（本次补齐了源文案的词条数）、`sourceUnknownEntries`（本次涉及的词条里仍没有源文案的数量，大于 0 时请补导入默认语种）、
-> `defaultCulture` / `defaultCultureChanged` 描述这一过程；补齐后才发现的校验问题会计入 `flaggedIssues`。仍建议先导入默认语种，其它语种导入时就能立刻校验。
+> 公开的 `/api/v1` 写入端点已移除：`POST/DELETE /api/v1/projects/{项目}`、`POST /api/v1/projects/{项目}/import-json`、`GET /api/v1/projects/{项目}/export-zip` 不再提供。
+> 创建项目、导入 JSON、编辑/发布与下载全语种 ZIP 都在管理后台（SSO 登录）完成；需要离线初始包/构建期兜底时用
+> `lingua-sync pull`（按 manifest 的 ETag 拉**已发布**产物）。
 
 缓存约定：所有分发响应都是**强 ETag + `no-cache`**（发布产物公开，允许共享缓存存副本）。客户端每次都要带
 `If-None-Match` 重新校验，未变时是 304；这样「发布完成」与「客户端看到新文案」之间没有额外延迟。
@@ -159,39 +140,24 @@ HTTP 缓存按完整 URL（含 `?format=flat`）分条目，混用不会串。**
 
 ### 3. 访问策略
 
-分发**读端点匿名**（站点部署在内网，读发布产物不需要凭据，SDK、CLI 与浏览器均可直接调用）；
-**缺词上报是唯一带鉴权的端点**：必须携带项目写密钥（`X-Lingua-Key` 请求头，管理后台「接入密钥」面板获取），
-且**只有服务端 SDK 支持上报**——MAUI / Vue 等客户端 SDK 已移除上报能力，密钥无法安全保管在不可信客户端。
+分发**读端点匿名**（站点部署在内网，读发布产物不需要凭据，SDK、CLI 与浏览器均可直接调用）。
+**缺词上报与 `/mcp` 工具**必须携带数据库中的**项目写密钥**（`X-Lingua-Key` 请求头，管理后台「接入密钥」面板查看/重置，每个项目一把）；项目写密钥用于缺词上报与 MCP 的创建/更新词条，**只有服务端 SDK 支持缺词上报**——MAUI / Vue 等客户端 SDK 已移除上报能力，密钥无法安全保管在不可信客户端。
 
-- 导入端点的门禁是**项目必须存在**：项目编码写错时导入返回 404，不会凭空创建项目；创建项目要走显式的
-  `POST /api/v1/projects/{项目}`（幂等）。
-- **其余写类端点默认匿名**：`POST /api/v1/projects/{项目}` 能创建项目、`DELETE /api/v1/projects/{项目}` 能删除项目、
-  `POST …/import-json?publish=true` 能改线上文案，`GET …/export-zip` 能拉走全量草稿。站点必须只在受控网段内暴露；
-  一旦端口可达公网，任何能连上的人都能改文案、删项目。作为纵深防御，可配置共享密钥
-  `Lingua:Distribution:WriteApiKey`（环境变量 `Lingua__Distribution__WriteApiKey`）：配置后上述四个端点必须携带
-  `X-Lingua-Key` 请求头且与密钥匹配（缺失 401、不匹配 403），脚本化接入在请求头里带上密钥即可；留空（或全是空白）维持匿名（默认，内网部署）。
-  - 这把共享密钥与项目的**写密钥**（缺词上报用，每个项目一把）是两回事，互不通用；它只守上面四个写类端点，读端点与缺词上报不受影响。
-  - 密钥必须是高熵随机串（建议 ≥ 32 字符，如 `openssl rand -base64 32`），只通过环境变量 / 密钥管理注入，**不要写进仓库里的 appsettings**
-    （仓库里 `Lingua:Distribution:WriteApiKey` 保持留空）。校验是常量时间比较，但抵挡不了弱密钥被猜。
-  - **`lingua-sync push` 要带密钥**：`--key <密钥>` 或环境变量 `LINGUA_WRITE_KEY`（CI 请用 secret + 环境变量，避免密钥出现在进程列表里；
-    CLI 不从 `lingua.config.json` 读密钥）。见 [cli.md](cli.md)。
-  - **管理后台「下载全语种 ZIP」不受影响**：它走独立的 SSO 路由 `GET /admin/projects/{项目}/export-zip`（未登录 302 到 `/login`），
-    浏览器导航带不了请求头，所以不用共享密钥；脚本 / CLI 想导出仍走上面带密钥的 `GET /api/v1/projects/{项目}/export-zip`。
-- 项目编码（PM Identity）在创建端点与仓储层统一校验：只允许字母 / 数字 / 连字符（-）/ 下划线（_），长度 1–64——
-  编码会用作发布产物目录名（`App_Data/i18n/{code}`），含路径分隔符或「..」的编码会被 400 拒绝，防止路径穿越。
-- 管理后台（`/`、`/glossary`、`/import-export` 三个页面）走 **SSO 强制登录**，与上面的机器调用是两套鉴权，互不影响。
-- 浏览器跨域**全放开**（`Access-Control-Allow-Origin: *`），任意来源的 Vue / Blazor Wasm 都能直接读；
-  暴露 `ETag` 供客户端做条件请求。
+- **公开 `/api/v1` 机器写端点已移除**：项目创建/删除、`import-json`、`export-zip` 不再提供；端口即使被误暴露也无法通过 HTTP 创建/删除项目、批量导入或导出全量草稿。
+- **人工写操作统一走管理后台 SSO**：创建项目（PM 应用选中后点「创建多语言配置」）、导入 JSON、编辑/发布、下载全语种 ZIP（`GET /admin/projects/{project}/export-zip`，未登录 302 到 `/login`）。
+- **项目编码**（PM Identity）在仓储层与管理后台创建时校验：只允许字母 / 数字 / 连字符（`-`）/ 下划线（`_`），长度 1–64——编码会用作发布产物目录名（`App_Data/i18n/{code}`），含路径分隔符或 `..` 会被拒绝，防止路径穿越。
+- 管理后台（`/`、`/glossary`、`/import-export` 三个页面）走 **SSO 强制登录**，与机器读端点/项目写密钥是两套鉴权，互不影响。
+- 浏览器跨域**全放开**（`Access-Control-Allow-Origin: *`），任意来源的 Vue / Blazor Wasm 都能直接读；暴露 `ETag` 供客户端做条件请求。
 - 需要区分调用方时，看 `X-Lingua-Client` 请求头里的客户端类型与「采用情况」统计，而不是密钥。
+- 运维/启动配置（例如 DCC 公共配置中的数据库连接串、DCC 项目配置对象 `AppSettings`）见 [部署文档](../deployment.zh-CN.md)。
 
 ## 通用排错
 
 | 现象 | 原因 |
 |---|---|
 | manifest / `{culture}.json` 返回 404 | 项目编码写错，或项目还没发布 |
-| 导入返回 404 | 项目编码写错（平台不会自动创建项目） |
-| 创建 / 删除 / 导入 / 导出返回 401 / 403 | 服务端配置了 `Lingua:Distribution:WriteApiKey`：401 = 请求没带 `X-Lingua-Key`；403 = 密钥与服务端配置不一致。`lingua-sync push` 用 `--key` / `LINGUA_WRITE_KEY` 提供（注意这不是项目的写密钥） |
-| 创建项目返回 400「项目编码不合法」 | 编码含字母 / 数字 / `-` / `_` 以外的字符，或超过 64 位（编码会用作发布产物目录名，不能含路径分隔符、`..`、空格、中文） |
+| 调用创建/删除项目、`import-json`、`export-zip` 返回 404/405 | 这些公开 `/api/v1` 写端点已移除；请在管理后台（SSO）创建项目/导入/导出 |
+| 管理后台创建项目提示「项目编码不合法」 | 编码含字母 / 数字 / `-` / `_` 以外的字符，或超过 64 位（编码会用作发布产物目录名，不能含路径分隔符、`..`、空格、中文） |
 | 页面显示 key 本身（如 `errors.UserNotExist`） | 当前语种和默认语种里都没有这个 key；或还没发布 |
 | 页面显示 `{count}` | 取词时没传占位符参数 |
 | 缺失词条上报没反应 | 服务端返回 404：项目编码不存在；401：请求未带 `X-Lingua-Key`；403：密钥不匹配（与项目的写密钥不一致，重置过要同步更新配置）。成功时返回 `addedCount`。另外：`EnableMissingKeyTelemetry = false`、`ServerEndpoint` 为空、或 `WriteKey` 未配置时，客户端**根本不发请求**（后者只记一条进程级 Warning） |

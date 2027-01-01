@@ -83,14 +83,10 @@ Key properties:
 | `GET /api/v1/bundles/{project}/{culture}` | Compatibility route for the same content. |
 | `GET /api/v1/projects/{project}/manifest` | Version fingerprint, published cultures, default culture. 404 until the first publish. |
 | `GET /api/v1/projects/{project}/glossary` | Effective glossary (global + project), ETagged. |
-| `GET /api/v1/projects/{project}/export-zip` | **Current edit state** (including unpublished drafts), all cultures. |
 | `GET /api/v1/stream?project={project}` | SSE: publish/rollback events, 15 s heartbeat, `retry: 3000`, `Last-Event-ID` catch-up of the latest publish per project. |
-| `POST /api/v1/projects/{project}` | Idempotent project skeleton creation; returns the write key on creation. Optional `?defaultCulture=` picks the source-text culture of a new project (`409` + current default if the project already exists with a different one, `400` for an unknown code). |
-| `DELETE /api/v1/projects/{project}` | Cascading delete (entries, glossary, publish history); also evicts the project's in-memory bundle cache and removes its published files on disk. |
-| `POST /api/v1/projects/{project}/import-json` | Draft import (or immediate publish with `publish=true`); 10 MB cap. Import order does not matter (a non-default culture imported first is not marked "needs review" when the default culture arrives later). Optional `defaultCulture` is only honoured while the project has no entries (`409`, nothing written, otherwise). |
 | `POST /api/v1/telemetry/missing-keys` | Missing-key telemetry; requires the project write key (`X-Lingua-Key`); server-side SDKs only. |
 
-**Access policy**: read endpoints are anonymous; write endpoints and the admin UI are controlled separately — see [deployment](deployment.md#access-model) and the [integration guide](integration/README.md) for the optional `WriteApiKey` gate and project-code rules.
+**Access policy**: read endpoints are anonymous; missing-key telemetry and `/mcp` use the per-project write key stored in the database (`X-Lingua-Key`); manual writes (create project, import JSON, edit/publish, download all-cultures ZIP) go through the SSO-protected admin UI. The public `/api/v1` project create/delete, `import-json`, `export-zip` endpoints and the optional shared write-key gate have been removed — see [deployment](deployment.md#access-model) and the [integration guide](integration/README.md).
 
 **SSE carries only "changed" signals, never content**: payloads contain project code, per-culture ETags and `versionHash`; clients always fetch content themselves. Losing, duplicating or reordering events therefore only affects latency, never correctness — and the .NET SDK additionally reconciles on an idle interval.
 

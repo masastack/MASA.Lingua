@@ -1,18 +1,13 @@
 using System.Text.Json;
 using MASA.Lingua.Core.Abstractions;
 using MASA.Lingua.Core.Domain;
-using MASA.Lingua.Core.Localization;
-using MASA.Lingua.Core.Publishing;
 using MASA.Lingua.Core.Serialization;
-using MASA.Lingua.Server.Options;
 using MASA.Lingua.Server.Services;
 using MASA.Lingua.Server.Startup;
-using MASA.Lingua.Storage.EfCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace MASA.Lingua.Server.Endpoints;
 
@@ -20,41 +15,6 @@ public static class LinguaDistributionEndpoints
 {
     /// <summary>SSE 心跳间隔：代理 / 负载均衡会掐掉长时间没有数据的连接，客户端也靠心跳发现断线。</summary>
     public static readonly TimeSpan SseHeartbeatInterval = TimeSpan.FromSeconds(15);
-
-    /// <summary>
-    /// 导入请求体的大小上限：UI 文件选择限 5MB（MaxImportFileBytes），HTTP 端点留一倍余量。
-    /// 没有上限时一个超大 POST 就能把整份字节读进内存再解析成词条树 —— 内存尖峰由外部请求直接触发。
-    /// </summary>
-    public const long MaxImportBodyBytes = 10 * 1024 * 1024;
-
-    /// <summary>
-    /// 带上限地读请求体：超过 <paramref name="cap"/> 立即停读返回 false（调用方回 413），
-    /// 不再像 <c>CopyToAsync</c> 那样先把请求体整个吞进内存才发现太大。
-    /// </summary>
-    private static async Task<bool> TryCopyBodyWithCapAsync(HttpRequest request, MemoryStream target, long cap, CancellationToken ct)
-    {
-        // ContentLength 已知且超限时一个字节都不读
-        if (request.ContentLength is { } length && length > cap)
-        {
-            return false;
-        }
-
-        var buffer = new byte[64 * 1024];
-        long total = 0;
-        int read;
-        while ((read = await request.Body.ReadAsync(buffer, ct)) > 0)
-        {
-            total += read;
-            if (total > cap)
-            {
-                return false;
-            }
-
-            await target.WriteAsync(buffer.AsMemory(0, read), ct);
-        }
-
-        return true;
-    }
 
     public static IEndpointRouteBuilder MapLinguaDistributionEndpoints(this IEndpointRouteBuilder app)
     {
@@ -173,262 +133,15 @@ public static class LinguaDistributionEndpoints
             return Results.Ok(new { project = report.ProjectCode, addedCount = added });
         });
 
-        // 4. 项目骨架创建端点：POST /api/v1/projects/{project}?defaultCulture=en-US
-        // 与批量导入端点配套（import-json 对不存在的项目返回 404），让业务项目接入可以全程脚本化：
-        // 创建 → 导入 → 发布 都走 HTTP。幂等：项目已存在时返回 200 且不改动任何配置。
-        // 骨架默认值与实体一致：DefaultCulture zh-CN、SupportedCultures zh-CN/en-US/ja-JP、
-        // SharedNamespaceCodes ["common"]；语种在导入时按需自动补齐（LinguaCultures.Resolve 校验 + 追加）。
-        // defaultCulture 缺省或留空 = zh-CN；它是词条源文案的语种，建议创建时就定好——已有词条的项目不能再通过接口改它。
-        // 项目已存在时：指定的 defaultCulture 与现有一致 → 200 created:false；不一致 → 409（带现有默认语种，不悄悄忽略也不悄悄改）；
-        // 语种代码写错 → 400（不论项目是否已存在）。
-        // 配置了 Lingua:Distribution:WriteApiKey 时走共享密钥门禁（见 RejectUnauthorizedWrite）。
-        app.MapPost("/api/v1/projects/{project}", async (
-            string project,
-            string? defaultCulture,
-            HttpRequest request,
-            IOptions<LinguaDistributionOptions> writeGate,
-            IProjectCatalog projects,
-            CancellationToken ct) =>
-        {
-            if (RejectUnauthorizedWrite(request, writeGate.Value) is { } rejected)
-            {
-                return rejected;
-            }
-
-            var code = project.Trim();
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                return Results.BadRequest(new { error = "项目编码不能为空。" });
-            }
-
-            // 编码会用作发布产物目录名（App_Data/i18n/{code}）参与磁盘路径：拒绝路径分隔符 /「..」等，
-            // 防止匿名创建出能把发布产物写到 i18n 目录之外的项目（仓储层与发布器用同一套规则兜底）
-            if (!LinguaProjectCodes.IsValid(code))
-            {
-                return Results.BadRequest(new
-                {
-                    error = "项目编码不合法：只允许字母、数字、连字符（-）与下划线（_），长度 1–64。"
-                });
-            }
-
-            // 默认语种先校验、规范化：写错的语种代码在碰库之前就 400，已存在的项目也一样
-            string? requestedDefault;
-            try
-            {
-                requestedDefault = string.IsNullOrWhiteSpace(defaultCulture) ? null : LinguaCultures.Resolve(defaultCulture);
-            }
-            catch (LinguaValidationException ex)
-            {
-                return Results.BadRequest(new { error = ex.Message });
-            }
-
-            // 只判断存在性并回显默认语种：用摘要查询，不加载词条树
-            var existing = await projects.GetProjectSummaryAsync(code, ct);
-            if (existing is not null)
-            {
-                if (requestedDefault is not null &&
-                    !string.Equals(existing.DefaultCulture, requestedDefault, StringComparison.OrdinalIgnoreCase))
-                {
-                    return DefaultCultureConflict(
-                        DefaultCultureConflictException.ForExistingProject(existing.Code, existing.DefaultCulture, requestedDefault));
-                }
-
-                return Results.Ok(new { project = existing.Code, defaultCulture = existing.DefaultCulture, created = false });
-            }
-
-            ProjectCreationResult result;
-            try
-            {
-                result = await projects.CreateProjectIfAbsentAsync(code, requestedDefault, ct);
-            }
-            catch (DefaultCultureConflictException ex)
-            {
-                // 并发创建时输给了另一个调用方、且对方的默认语种与本次指定的不一致（仓储回读赢家后比较得出）
-                return DefaultCultureConflict(ex);
-            }
-
-            // 并发创建同一编码时唯一索引只放行一个：输家拿到的是赢家创建的项目，必须按「已存在」应答（幂等），
-            // 且绝不能带写密钥——否则没有创建项目的一方也能拿到上报凭据。
-            if (!result.Created)
-            {
-                return Results.Ok(new { project = result.Project.Code, defaultCulture = result.Project.DefaultCulture, created = false });
-            }
-
-            // 新建时一并返回生成的写密钥（缺词上报鉴权），脚本化接入不需要再进管理后台查一次；
-            // 已存在的项目不带密钥返回——要拿密钥去管理后台「接入密钥」面板。
-            return Results.Ok(new
-            {
-                project = result.Project.Code,
-                defaultCulture = result.Project.DefaultCulture,
-                created = true,
-                writeKey = result.Project.WriteKey
-            });
-        });
-
-        // 4b. 项目删除端点：DELETE /api/v1/projects/{project}
-        // 与创建端点配套，供应用编码变更（如 PM 应用清单调整）后清理遗留项目：先删发布历史
-        // （publish_snapshots 对 projects 是 ON DELETE RESTRICT），项目本体及其命名空间 / 词条 / 译文 / 术语
-        // 由外键级联清除。项目不存在返回 404。库删除成功后，再清掉发布器里该项目的线上产物
-        // （内存缓存 / manifest 统计 / SSE 补发记录 / 磁盘目录 App_Data/i18n/{code}），
-        // 否则分发端点会继续吐已删项目的旧语言包，同名重建后还没发布就能读到旧内容。
-        // 配置了 Lingua:Distribution:WriteApiKey 时走共享密钥门禁（见 RejectUnauthorizedWrite）。
-        app.MapDelete("/api/v1/projects/{project}", async (
-            string project,
-            HttpRequest request,
-            IOptions<LinguaDistributionOptions> writeGate,
-            StaticBundlePublisher publisher,
-            CancellationToken ct) =>
-        {
-            if (RejectUnauthorizedWrite(request, writeGate.Value) is { } rejected)
-            {
-                return rejected;
-            }
-
-            var code = project.Trim();
-
-            // 删除项目一律走发布器的 DeleteProjectAsync：它先经仓储删库（清发布历史 + 删项目的事务，读缓存随之失效），
-            // 成功后再清发布器里的内存缓存 / 磁盘产物 / SSE 补发记录——「删库必须伴随清产物」收敛在一处，不靠端点记得调用。
-            if (!await publisher.DeleteProjectAsync(code, ct))
-            {
-                return Results.NotFound(new { error = $"Project '{code}' not found." });
-            }
-
-            return Results.Ok(new { project = code, deleted = true });
-        });
-
-        // 5. 存量项目 JSON 批量导入端点：POST /api/v1/projects/{project}/import-json?culture=zh-CN&defaultNs=&defaultCulture=&publish=false
-        // 导入一律按「已审核」写入（存量文案默认可信）：译文会过占位符 / 长度 / HTML / 术语校验但只统计提示（FlaggedIssues），
-        // 违规内容由发布门禁把关；默认不自动发布，publish=true 时导入后立即发布。
-        // defaultNs 缺省或留空 = 项目根（顶层扁平 key 发布为 JSON 根级裸 key，客户端按裸 key 直查）。
-        // defaultCulture 缺省或留空 = 不指定；指定时与项目现有默认语种一致则无操作，不一致只有项目还没有任何词条时才会改，
-        // 已有词条 → 409（带现有默认语种）且不写入任何数据；语种代码写错 → 400。
-        // 导入顺序不影响结果：先导入非默认语种、后导入默认语种，已导入的译文不会被标成待复核（见响应的 sourceFilled / sourceUnknownEntries）。
-        app.MapPost("/api/v1/projects/{project}/import-json", async (
-            string project,
-            string culture,
-            string? defaultNs,
-            string? defaultCulture,
-            bool? publish,
-            HttpRequest request,
-            IOptions<LinguaDistributionOptions> writeGate,
-            IEntryCatalog entryCatalog,
-            StaticBundlePublisher publisher,
-            CancellationToken ct) =>
-        {
-            // 写类端点的可选共享密钥门禁：留空 = 匿名（内网默认），配置后导入（含 publish=true 直接上线）必须携带密钥
-            if (RejectUnauthorizedWrite(request, writeGate.Value) is { } rejected)
-            {
-                return rejected;
-            }
-
-            // 请求体上限：UI 文件选择限 5MB，这里留一倍余量；没有上限时一个超大 POST 就能把
-            // 整份字节读进内存再解析成词条树，内存尖峰直接由外部请求触发（无需登录）。
-            using var ms = new MemoryStream();
-            if (!await TryCopyBodyWithCapAsync(request, ms, MaxImportBodyBytes, ct))
-            {
-                return Results.Json(
-                    new { error = $"导入内容超过上限（{MaxImportBodyBytes / 1024 / 1024} MB），请拆分导入。" },
-                    statusCode: StatusCodes.Status413PayloadTooLarge);
-            }
-
-            JsonImportResult result;
-            try
-            {
-                result = await entryCatalog.ImportJsonBundleAsync(
-                    project,
-                    culture,
-                    ms.ToArray(),
-                    string.IsNullOrWhiteSpace(defaultNs) ? "" : defaultNs,
-                    defaultCulture,
-                    ct);
-            }
-            catch (DefaultCultureConflictException ex)
-            {
-                // 必须排在其基类 LinguaValidationException 之前：冲突是 409，其余校验失败才是 400
-                return DefaultCultureConflict(ex);
-            }
-            catch (LinguaValidationException ex)
-            {
-                return Results.BadRequest(new { error = ex.Message });
-            }
-            catch (JsonException ex)
-            {
-                return Results.BadRequest(new { error = $"不是合法的 JSON：{ex.Message}" });
-            }
-            catch (InvalidOperationException ex)
-            {
-                return Results.NotFound(new { error = ex.Message });
-            }
-
-            var published = false;
-            string? publishBlockedReason = null;
-            if (publish == true)
-            {
-                try
-                {
-                    await publisher.PublishProjectAsync(project, $"导入 {result.Culture}.json 后发布", ct);
-                    published = true;
-                }
-                catch (PublishBlockedException ex)
-                {
-                    // 导入已成功（草稿已写入），只是没有通过发布门禁
-                    publishBlockedReason = ex.Message;
-                }
-            }
-
-            return Results.Ok(new
-            {
-                result.ProjectCode,
-                result.Culture,
-                result.TotalParsed,
-                result.AddedEntries,
-                result.UpdatedTranslations,
-                result.AffectedNamespaces,
-                result.FlaggedIssues,
-                result.StaleMarked,
-                result.PathConflictCount,
-                result.PathConflicts,
-                result.CaseDuplicateCount,
-                result.CaseDuplicates,
-                result.DefaultCulture,
-                result.DefaultCultureChanged,
-                result.SourceFilled,
-                result.SourceUnknownEntries,
-                published,
-                publishBlockedReason
-            });
-        });
-
-        // 6. 全语种静态 JSON 压缩包导出端点：GET /api/v1/projects/{project}/export-zip
-        // 导出能拉走全量草稿：与其它写端点走同一把可选密钥门禁（Lingua:Distribution:WriteApiKey）。
-        app.MapGet("/api/v1/projects/{project}/export-zip", async (
-            string project,
-            string? format,
-            HttpContext httpContext,
-            IOptions<LinguaDistributionOptions> writeGate,
-            StaticBundlePublisher publisher,
-            CancellationToken ct) =>
-        {
-            if (RejectUnauthorizedWrite(httpContext.Request, writeGate.Value) is { } rejected)
-            {
-                return rejected;
-            }
-
-            return await ExportZipAsync(project, format, publisher, ct);
-        });
-
-        // 6b. 管理后台的导出入口：GET /admin/projects/{project}/export-zip
-        // 管理后台「下载全语种 ZIP」是浏览器的普通导航（<a href>），带不了 X-Lingua-Key 请求头；
-        // 如果它指向上面那个公开端点，一旦配置了 WriteApiKey，管理员反而下载不了。
-        // 这条路由走 SSO 登录（管理后台同一套授权策略，未登录 302 到 /login），与共享密钥是两套互不影响的鉴权：
-        // 机器调用方（脚本 / CLI）带密钥走上面的 /api/v1，人在后台点按钮走这里。
+        // 6. 管理后台导出入口：GET /admin/projects/{project}/export-zip
+        // 管理后台「下载全语种 ZIP」是浏览器普通导航，走 SSO 保护（未登录 302 到 /login）；
+        // 公开的 /api/v1 导出端点已移除，管理员导出统一走这里。
         app.MapGet("/admin/projects/{project}/export-zip", async (
             string project,
             string? format,
             StaticBundlePublisher publisher,
             CancellationToken ct) => await ExportZipAsync(project, format, publisher, ct))
             .RequireAuthorization(AuthRegistration.AdminPolicy);
-
         // 7. 发布事件实时推送 SSE 端点：GET /api/v1/stream?project=auth-web-staging
         // 每 15 秒发一次心跳注释行（": ping"），避免代理掐断空闲连接，也让客户端能及时发现断线并重连。
         app.MapGet("/api/v1/stream", async (
@@ -560,7 +273,7 @@ public static class LinguaDistributionEndpoints
         return ByteMemoryResult.Create(payload, "application/json; charset=utf-8");
     }
 
-    /// <summary>导出压缩包的公共实现（公开端点与管理后台入口共用，两者只在鉴权上不同）。</summary>
+    /// <summary>管理后台 SSO 导出入口的压缩包实现。</summary>
     private static async Task<IResult> ExportZipAsync(
         string project,
         string? format,
@@ -577,37 +290,6 @@ public static class LinguaDistributionEndpoints
         {
             return Results.NotFound(new { error = ex.Message });
         }
-    }
-
-    /// <summary>
-    /// 创建 / 导入时指定的默认语种与项目现状冲突的统一应答：409，带现有默认语种（<c>defaultCulture</c>），
-    /// 让脚本据此判断是该去掉参数、还是该去管理后台的语种设置里调整。
-    /// </summary>
-    private static IResult DefaultCultureConflict(DefaultCultureConflictException ex) =>
-        Results.Conflict(new { error = ex.Message, defaultCulture = ex.CurrentDefaultCulture });
-
-    /// <summary>
-    /// 写类端点（创建 / 删除 / 导入 / 导出）的可选共享密钥门禁：配置了 Lingua:Distribution:WriteApiKey 时，
-    /// 必须携带匹配的 X-Lingua-Key（与项目写密钥同一套常量时间校验）；留空 = 匿名放行（内网受控网段部署的默认）。
-    /// 返回 null 表示放行，否则返回应答（缺失 401 / 不匹配 403）。
-    /// 只管 /api/v1 的机器调用；管理后台的导出入口（/admin/...）走 SSO，不经过这里。
-    /// </summary>
-    private static IResult? RejectUnauthorizedWrite(HttpRequest request, LinguaDistributionOptions options)
-    {
-        if (string.IsNullOrWhiteSpace(options.WriteApiKey))
-        {
-            return null;
-        }
-
-        var provided = request.Headers[WriteKeys.HeaderName].FirstOrDefault();
-        if (string.IsNullOrEmpty(provided))
-        {
-            return Results.Unauthorized();
-        }
-
-        return WriteKeys.Matches(options.WriteApiKey, provided)
-            ? null
-            : Results.StatusCode(StatusCodes.Status403Forbidden);
     }
 
     private static bool IfNoneMatchContains(HttpRequest request, string etag)

@@ -12,8 +12,9 @@ public sealed class LinguaDatabaseOptions
     public const string SectionName = "Lingua:Database";
 
     /// <summary>
-    /// PostgreSQL 连接字符串。主配置位置 Lingua:Database:ConnectionString；
-    /// 未配置时回退 .NET 标准位置 ConnectionStrings:LinguaDb（便于 ConnectionStrings__LinguaDb 环境变量注入）。
+    /// PostgreSQL 连接字符串。DCC 模式由 <c>MasaStackConfig.GetConnectionString("lingua")</c> 从公共配置生成并注入；
+    /// 离线/本地配置位置为 Lingua:Database:ConnectionString，未配置时回退 .NET 标准位置 ConnectionStrings:LinguaDb
+    /// （便于 ConnectionStrings__LinguaDb 环境变量注入）。
     /// </summary>
     public string ConnectionString { get; set; } = string.Empty;
 }
@@ -39,7 +40,8 @@ public static class LinguaStorageExtensions
         {
             throw new InvalidOperationException(
                 $"{LinguaDatabaseOptions.SectionName}:ConnectionString 未配置 —— 站点只支持 PostgreSQL，没有默认库兜底。"
-                + "请配置 Lingua:Database:ConnectionString（或环境变量 Lingua__Database__ConnectionString）。");
+                + "DCC 模式请检查 DCC 公共配置 $public.DefaultConfig 的 CONNECTIONSTRING（PostgreSQL）与 SUFFIX_IDENTITY；"
+                + "本地/离线调试请运行 scripts/init-dev-secrets.ps1，或配置 Lingua:Database:ConnectionString / 环境变量 Lingua__Database__ConnectionString。");
         }
 
         services.AddDbContextFactory<LinguaDbContext>(options => ConfigureDbContextOptions(options, connectionString));
@@ -127,7 +129,7 @@ public static class LinguaStorageExtensions
     /// <b>只对空库生效</b>：一旦库里有任意项目就直接返回。因此修改种子内容（例如把 auth-* 两个项目的词条
     /// 从 <c>errors</c> 命名空间改到项目根）不会自动迁移已有数据——需要删掉旧项目后重建，或走
     /// 后台「导入 JSON」并把 <c>defaultNs</c> 留空、手工清理旧 <c>errors</c> 命名空间下的重复词条（项目骨架
-    /// 也可用 <c>POST /api/v1/projects/{project}</c> 幂等创建）。这里不做自动迁移：种子只是演示数据的初始形状，不是业务数据。
+    /// 可在管理后台为 PM 应用创建或调整）。这里不做自动迁移：种子只是演示数据的初始形状，不是业务数据。
     /// </para>
     /// </summary>
     public static async Task InitializeLinguaDatabaseAsync(this IServiceProvider services, CancellationToken ct = default)

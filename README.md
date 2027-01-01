@@ -54,13 +54,13 @@ flowchart LR
 | [`MASA.Lingua.SDK.MasaI18n`](https://www.nuget.org/packages/MASA.Lingua.SDK.MasaI18n/) | net8.0 / net10.0 | Bridge into MASA Framework `I18n.T` / `II18n<T>` |
 | [`MASA.Lingua.SDK.MasaBlazor`](https://www.nuget.org/packages/MASA.Lingua.SDK.MasaBlazor/) | net8.0 / net10.0 | Masa.Blazor `T()` integration |
 | [`MASA.Lingua.SDK.Maui`](https://www.nuget.org/packages/MASA.Lingua.SDK.Maui/) | net8.0 / net10.0 | Localizer for .NET MAUI / Blazor Hybrid / WPF clients |
-| [`@lingua/vue`](packages/lingua-vue) | Node >= 18 | Vue 3 + vue-i18n adapter, plus the `lingua-sync` CLI (pull / push / check) |
+| [`@lingua/vue`](packages/lingua-vue) | Node >= 18 | Vue 3 + vue-i18n adapter, plus the `lingua-sync` CLI (pull / check) |
 
 The server itself (`MASA.Lingua.Server`, .NET 10) and the EF Core storage are not published as packages — deploy the Docker image instead.
 
 ## Quick start
 
-> Full walkthrough: [docs/quickstart.md](docs/quickstart.md). The admin UI requires SSO login, but everything below works through the anonymous machine API — no SSO needed.
+> Full walkthrough: [docs/quickstart.md](docs/quickstart.md). The local steps below use the anonymous read-only machine API; the public project create/delete and import/export endpoints have been removed. Creating projects, importing JSON, editing and publishing happen in the admin UI (SSO login).
 
 ```bash
 # 1. PostgreSQL (the only supported database)
@@ -73,13 +73,12 @@ dotnet run --project src/MASA.Lingua.Server -- \
   Auth__ClientId=local
 ```
 
-```bash
-# 3. Create a project (defaultCulture = the language the source text is written in), import a draft, publish it
-curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
+A first-boot empty database is seeded and bootstrap-published with three demo projects (`auth-web-staging`, `auth-sso-staging`, `shop-vue`) you can read immediately:
 
-curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en-US&publish=true" \
-  -H "Content-Type: application/json" \
-  -d '{"greeting": "Hello, {name}!"}'
+```bash
+# 3. Read published bundles and the manifest (anonymous read endpoints)
+curl -i http://localhost:62641/i18n/shop-vue/en-US.json
+curl http://localhost:62641/api/v1/projects/shop-vue/manifest
 ```
 
 ```csharp
@@ -87,11 +86,11 @@ curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en
 builder.Services.AddLinguaLocalization(options =>
 {
     options.ServerEndpoint = "http://localhost:62641";
-    options.ProjectCode = "demo";
+    options.ProjectCode = "shop-vue";
 });
 ```
 
-A first-boot empty database is seeded with three demo projects (`auth-web-staging`, `auth-sso-staging`, `shop-vue`) you can explore immediately.
+Creating projects, importing JSON, editing/publishing and downloading all-cultures ZIPs all go through the SSO-protected admin UI (available once configured against MASA Stack/DCC) — see the [deployment guide](docs/deployment.md).
 
 ## Client integration matrix
 
@@ -102,7 +101,7 @@ A first-boot empty database is seeded with three demo projects (`auth-web-stagin
 | Masa.Blazor frontend | `MASA.Lingua.SDK.MasaBlazor` | Shared store with SSE reconcile when co-hosted with MasaI18n |
 | .NET MAUI / Blazor Hybrid / WPF | `MASA.Lingua.SDK.Maui` | Syncs at startup and on resume |
 | Vue 3 + vue-i18n | `@lingua/vue` | SSE + polling, `startHotUpdate()` |
-| Build time (CI checks, bulk import/export) | `lingua-sync` CLI | — |
+| Build time (CI checks, pulling published bundles) | `lingua-sync` CLI | — |
 
 Per-client guides live in [docs/integration](docs/integration/README.md).
 

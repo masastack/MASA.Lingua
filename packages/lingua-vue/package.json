@@ -1,7 +1,7 @@
 {
   "name": "@lingua/vue",
   "version": "0.0.1-preview.1",
-  "description": "Lightweight Vue 3 i18n adapter for Lingua: fixed {culture}.json static files, ETag/304, hot update over SSE, plus the lingua-sync CLI (pull / push / check).",
+  "description": "Lightweight Vue 3 i18n adapter for Lingua: fixed {culture}.json static files, ETag/304, hot update over SSE, plus the lingua-sync CLI (pull / check).",
   "type": "module",
   "main": "src/index.ts",
   "bin": {

@@ -25,7 +25,7 @@ body:
       description: Minimal steps — a small code snippet or curl commands against the API are ideal.
       placeholder: |
         1. Start the server with ...
-        2. POST /api/v1/projects/...
+        2. Request GET /api/v1/projects/.../manifest (or use the admin UI)
         3. See error
     validations:
       required: true

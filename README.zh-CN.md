@@ -54,13 +54,13 @@ flowchart LR
 | [`MASA.Lingua.SDK.MasaI18n`](https://www.nuget.org/packages/MASA.Lingua.SDK.MasaI18n/) | net8.0 / net10.0 | 接入 MASA Framework `I18n.T` / `II18n<T>` 的桥接 |
 | [`MASA.Lingua.SDK.MasaBlazor`](https://www.nuget.org/packages/MASA.Lingua.SDK.MasaBlazor/) | net8.0 / net10.0 | Masa.Blazor `T()` 集成 |
 | [`MASA.Lingua.SDK.Maui`](https://www.nuget.org/packages/MASA.Lingua.SDK.Maui/) | net8.0 / net10.0 | .NET MAUI / Blazor Hybrid / WPF 客户端的 Localizer |
-| [`@lingua/vue`](packages/lingua-vue) | Node >= 18 | Vue 3 + vue-i18n 适配器，附 `lingua-sync` CLI（pull / push / check） |
+| [`@lingua/vue`](packages/lingua-vue) | Node >= 18 | Vue 3 + vue-i18n 适配器，附 `lingua-sync` CLI（pull / check） |
 
 服务端本体（`MASA.Lingua.Server`，.NET 10）与 EF Core 存储不以包形式发布——请直接部署 Docker 镜像。
 
 ## 快速开始
 
-> 完整走查见 [docs/quickstart.zh-CN.md](docs/quickstart.zh-CN.md)。管理后台需要 SSO 登录，但下面的步骤全部走匿名机器 API——不需要 SSO。
+> 完整走查见 [docs/quickstart.zh-CN.md](docs/quickstart.zh-CN.md)。下面的本地步骤走匿名只读机器 API；公开建项目/删除/导入/导出端点已移除，创建、导入、编辑与发布在管理后台（SSO 登录）完成。
 
 ```bash
 # 1. PostgreSQL（唯一支持的数据库）
@@ -73,13 +73,12 @@ dotnet run --project src/MASA.Lingua.Server -- \
   Auth__ClientId=local
 ```
 
-```bash
-# 3. 建项目（defaultCulture = 源文案所用的语种）、导入草稿、发布
-curl -X POST "http://localhost:62641/api/v1/projects/demo?defaultCulture=en-US"
+空库首次启动会自动播种并引导发布三个示例项目（`auth-web-staging`、`auth-sso-staging`、`shop-vue`），可直接读取：
 
-curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en-US&publish=true" \
-  -H "Content-Type: application/json" \
-  -d '{"greeting": "Hello, {name}!"}'
+```bash
+# 3. 读取已发布的语言包与 manifest（匿名读端点）
+curl -i http://localhost:62641/i18n/shop-vue/en-US.json
+curl http://localhost:62641/api/v1/projects/shop-vue/manifest
 ```
 
 ```csharp
@@ -87,11 +86,11 @@ curl -X POST "http://localhost:62641/api/v1/projects/demo/import-json?culture=en
 builder.Services.AddLinguaLocalization(options =>
 {
     options.ServerEndpoint = "http://localhost:62641";
-    options.ProjectCode = "demo";
+    options.ProjectCode = "shop-vue";
 });
 ```
 
-空库首次启动会自动播种三个示例项目（`auth-web-staging`、`auth-sso-staging`、`shop-vue`），可直接体验。
+实际创建项目、导入 JSON、编辑/发布与下载全语种 ZIP 均通过管理后台（SSO，接入 DCC 后可用）完成，见 [部署文档](docs/deployment.zh-CN.md)。
 
 ## 各端接入矩阵
 
@@ -102,7 +101,7 @@ builder.Services.AddLinguaLocalization(options =>
 | Masa.Blazor 前端 | `MASA.Lingua.SDK.MasaBlazor` | 与 MasaI18n 同宿主时共享 store、跟随 SSE 对账 |
 | .NET MAUI / Blazor Hybrid / WPF | `MASA.Lingua.SDK.Maui` | 启动与回到前台时同步 |
 | Vue 3 + vue-i18n | `@lingua/vue` | SSE + 轮询，`startHotUpdate()` |
-| 构建期（CI 检查、批量导入导出） | `lingua-sync` CLI | — |
+| 构建期（CI 检查、拉取已发布语言包） | `lingua-sync` CLI | — |
 
 各端接入指南见 [docs/integration/README.md](docs/integration/README.md)。
 

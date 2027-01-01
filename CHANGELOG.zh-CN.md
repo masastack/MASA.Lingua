@@ -8,17 +8,14 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 
 ### 新增
 
-- 可选的共享写密钥 `Lingua:Distribution:WriteApiKey`（环境变量 `Lingua__Distribution__WriteApiKey`）。配置后，写类端点——`POST` / `DELETE /api/v1/projects/{project}`、`import-json`、`export-zip`——必须携带匹配的 `X-Lingua-Key` 请求头（缺失 `401`、不匹配 `403`，常量时间比较）。留空或全是空白（默认）保持原来的匿名行为。读端点与缺词上报不受影响；它与「每个项目一把」的项目写密钥是两套密钥。请使用足够长的随机值并通过环境变量注入，不要写进会提交的 `appsettings`。
-- `lingua-sync push --key <密钥>` / `LINGUA_WRITE_KEY` 携带共享写密钥。CLI 刻意不从 `lingua.config.json` 读取；遇到 `401` / `403` 时报错会提示如何提供或修正。
-- `GET /admin/projects/{project}/export-zip`：管理后台的「下载全语种 ZIP」按钮改指向这里。它受管理后台的 SSO 策略保护（匿名请求 302 到 `/login`）——浏览器导航发不了 `X-Lingua-Key`，否则一配置 `WriteApiKey` 管理员反而下载不了。脚本仍可用 `/api/v1/.../export-zip`。
-- `StaticBundlePublisher.DeleteProjectAsync`：一次调用完成「删项目 + 清理发布状态」，删除端点改用它，两步不会再各自漂移。
+- `GET /admin/projects/{project}/export-zip`：管理后台的「下载全语种 ZIP」按钮走这条受 SSO 保护的路由（匿名请求 302 到 `/login`）。公开的 `/api/v1/.../export-zip` 端点已移除。
 - `LinguaCultureFiles.IsSafeCultureName`（`MASA.Lingua.SDK.Abstractions`）：语种名作为文件名的统一安全规则，MAUI 与 ASP.NET Core SDK 共用。
 - `LinguaLocalizer`（`MASA.Lingua.SDK.Maui`）可选接收 `ILogger<LinguaLocalizer>`（`AddLinguaMaui` 自动从容器取），每次同步失败记一条 Warning。
-- 键路径冲突现在在**产生的当下**就会被发现，而不只是发布时才拦：根 key 与同名命名空间撞车（`Confirm` 对 `Confirm.*`）时，缺词上报会跳过（写进去就会破坏嵌套产物），管理后台「新增词条」对话框会提示，`import-json` 会在响应里用 `pathConflictCount` / `pathConflicts` 报告（只列本次导入新引入的冲突）。新增 `IEntryCatalog.FindKeyPathConflictsAsync`（默认实现返回空）、`KeyPathIndex`、`JsonImportResult.PathConflicts` / `PathConflictCount`。
+- 键路径冲突现在在**产生的当下**就会被发现，而不只是发布时才拦：根 key 与同名命名空间撞车（`Confirm` 对 `Confirm.*`）时，缺词上报会跳过（写进去就会破坏嵌套产物），管理后台「新增词条」对话框会提示，导入结果会在 `pathConflictCount` / `pathConflicts` 中报告（只列本次导入新引入的冲突）。新增 `IEntryCatalog.FindKeyPathConflictsAsync`（默认实现返回空）、`KeyPathIndex`、`JsonImportResult.PathConflicts` / `PathConflictCount`。
 - 发布检查新增不阻断的 `Warnings`，在管理后台展示：被发布策略放行的键路径冲突。
-- `LinguaKeys`（`MASA.Lingua.Core`）：命名空间编码与词条 Key 的唯一比较规则（`OrdinalIgnoreCase`；比较器、供数据库查询用的 `Fold`）。`import-json` 会把上传文件内仅大小写不同的重复词条用 `caseDuplicateCount` / `caseDuplicates`（`JsonImportResult.CaseDuplicates` / `CaseDuplicateCount`）报告，`lingua-sync push` 会打印出来。
+- `LinguaKeys`（`MASA.Lingua.Core`）：命名空间编码与词条 Key 的唯一比较规则（`OrdinalIgnoreCase`；比较器、供数据库查询用的 `Fold`）。导入结果会把上传文件内仅大小写不同的重复词条用 `caseDuplicateCount` / `caseDuplicates`（`JsonImportResult.CaseDuplicates` / `CaseDuplicateCount`）报告。
 - 快照内容格式升到 v2，同时保存每个语种的嵌套**与**扁平产物（`SnapshotContentCodec.Pack` / `UnpackBundles`、`BundleCompiler.FromPublishedBytes(project, culture, nested, flat)`）；发布目录在 `{culture}.json` 旁多一个 `{culture}.flat.json`。旧版本写下的快照与目录仍可读取，见「修复」。
-- **创建 / 导入时直接指定默认语种。** `POST /api/v1/projects/{project}?defaultCulture=` 用该语种作为源文案语种创建新项目（它排在项目语种列表首位），`import-json?defaultCulture=` 则给还没有任何词条的已有项目设定它。两者在值已经一致时都是空操作；项目已有词条或默认语种不同返回 `409`（带当前 `defaultCulture`，不写入任何数据）；语种代码不合法返回 `400`。管理后台遵循同一规则：创建横幅与导入页都有默认语种选择（项目有了词条后只读）；导入页还支持**一次选多个文件**（语种按文件名识别、可手动改），并先导入默认语种的文件。`lingua-sync push --default-culture`（或 `lingua.config.json` 的 `defaultCulture`）随第一个文件提交，并把默认语种的文件排在最前。新增 `DefaultCultureConflictException`（`LinguaValidationException` 的子类）、`ProjectOverview.HasEntries`，以及 `JsonImportResult.DefaultCulture` / `DefaultCultureChanged` / `SourceFilled` / `SourceUnknownEntries`（`import-json` 响应同样返回，`push` 会打印）。
+- **创建 / 导入时直接指定默认语种。** 管理后台创建横幅与导入页都有默认语种选择（项目有了词条后只读）；导入页还支持**一次选多个文件**（语种按文件名识别、可手动改），并先导入默认语种的文件。项目已有词条时修改默认语种会以 `DefaultCultureConflictException` 拒绝（管理后台按 `409` 语义处理）。新增 `DefaultCultureConflictException`（`LinguaValidationException` 的子类）、`ProjectOverview.HasEntries`，以及 `JsonImportResult.DefaultCulture` / `DefaultCultureChanged` / `SourceFilled` / `SourceUnknownEntries`。
 - **AI 翻译支持专用翻译模型（Hy-MT3）。** 新增 `Lingua:AI:PromptMode`：`Chat`（默认，即此前的行为）或 `Translation`。`Translation` 模式一条词条 × 一个语种发一次请求，只使用模型官方的提示模板——Default、必须译为的术语走 Terminology、上下文 / 占位符 / HTML 标签 / 最大长度与其余术语规则走 Personalization——目标语言写全称（新增 `AiLanguageNames.For`：`zh-TW` / `zh-HK` / `Hant` 为 "Traditional Chinese"，模型卡列出的 102 种语言都用模型卡的叫法）。回复即译文（会剥掉 `<think>` 块与代码围栏，被截断的思考块不会被当成译文）；违反阻断级规则的译文会重新生成一次。此模式下 `BatchSize` 不起作用，超时提示改为指向 `RequestTimeoutSeconds` / `MaxConcurrency`。新增采样选项 `Temperature`、`TopP`、`TopK`、`MaxOutputTokens`，只在配置时才发送；`Translation` 模式默认取 Hy-MT3 推荐的 `0.7` / `0.6` / `2048`。`TopK` 没有默认值，因为它不是 OpenAI 字段——`Microsoft.Extensions.AI` 不映射 `ChatOptions.TopK`，这里通过 OpenAI SDK 的原生选项把它补进请求体。`DeterministicTranslationValidator.ExtractHtmlTags` 改为公开。详见[部署指南](docs/deployment.zh-CN.md#ai-翻译可选)。
 - **多行译文在侧栏抽屉里编辑。** 含换行的译文在矩阵格子里是只读的（单行输入框会把换行压扁）；点击这个格子或在其中按 Enter，会打开侧栏抽屉，集中编辑各语种译文（支持多行）与词条上下文；只保存改过的部分——一个事务、状态为已审核；这一行其它格子里未保存的草稿会带进抽屉。单行译文仍直接在格子里改，没有单独的行尾「编辑」按钮。
 - `MasaParameterGuardTests`：`.razor` 里给 Masa.Blazor 组件传了它没有的参数时测试失败（Blazor 会把它静默渲染成 HTML 属性，不报任何错）。
@@ -33,7 +30,7 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - **命名空间编码与词条 Key 现在全链路忽略大小写。** `Confirm` 与 `confirm` 是同一个命名空间 / Key。此前它们是两个不同的东西，各客户端的处理还不一致：MasaBlazor 的 I18n 缓存会把它们合并，.NET SDK 却把它们当成两个。现在由同一条规则（`LinguaKeys`，`OrdinalIgnoreCase`）统一管住：存储唯一性、新增 / 删除 / 导入 / 缺词上报的查找、共享命名空间继承、发布合并（项目层按忽略大小写的身份覆盖共享层）、冲突检测，以及所有 SDK 的取词（`LinguaFrozenMemoryStore`、`IStringLocalizer`、MAUI `LinguaLocalizer`、MasaI18n 桥）。用不同大小写写入已存在的词条是「更新」；库里保留词条首次创建时的写法，发布产物也用它。
 - **升级须知：** 迁移 `CaseInsensitiveKeyUniqueness` 会把三条唯一索引换成 `lower(...)` 表达式索引。若库里已经有仅大小写不同的命名空间或 Key，迁移会中止并报错列出它们（每类最多 20 组），不会修改任何数据——请合并或删除重复项后再启动站点。此前靠大小写区分而合法的 Key 不再允许。局限：项目编码不变；vue-i18n 等 JS 运行时按大小写敏感取词，Vue 应用需使用发布产物里的写法；`lower()` 对非 ASCII 字母的处理取决于数据库区域设置。
 - 站点每次启动都会执行 EF Core 迁移（此前就有，写法改为参照 MASA.Auth 的 `MigrateDbContextAsync`）：新增 `MigrateLinguaDatabaseAsync`——先查询待执行的迁移，没有就只记一条「已是最新」，有就把待执行的迁移名写进日志再执行；失败时记 Critical 并原样抛出，站点不会在旧表结构上继续启动。迁移在后台服务与端点就绪之前完成；EF Core / Npgsql 的数据库级咨询锁让多副本同时启动也是安全的。`InitializeLinguaDatabaseAsync`（迁移 + 空库种子数据）行为不变。
-- 嵌套 JSON、扁平 JSON 与冲突检测统一使用同一条路径规则（`JsonBundleConverter.ToPathSegments`），门禁报告的冲突与产物实际行为完全一致。命名空间 / Key 的各段会 Trim、丢弃空段；路径最终为空的词条被跳过，不再产出 `""` 键。`import-json` 对读入的 Key 做同样的规范化。
+- 嵌套 JSON、扁平 JSON 与冲突检测统一使用同一条路径规则（`JsonBundleConverter.ToPathSegments`），门禁报告的冲突与产物实际行为完全一致。命名空间 / Key 的各段会 Trim、丢弃空段；路径最终为空的词条被跳过，不再产出 `""` 键。管理后台导入对读入的 Key 做同样的规范化。
 - 草稿与线上版本的差异比较、manifest 的 `entryCount` 改为基于扁平产物（.NET SDK 实际下载的那一份）：只存在于键路径冲突扁平侧的改动也能在差异里看到；`entryCount` 统计的是已发布词条数，而不是查找别名数。
 - `MASA.Lingua.SDK.AspNetCore`：manifest 没有 `flatUrl` 时，同步服务默认下载扁平产物（`LinguaProtocol.FlatBundlePath`）；缺词上报会 Trim。
 
@@ -48,7 +45,7 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - **升级须知（自定义存储 / 测试替身）：** `IProjectCatalog.CreateProjectAsync`、`IProjectCatalog.CreateProjectIfAbsentAsync` 与 `IEntryCatalog.ImportJsonBundleAsync` 在取消令牌之前新增可选参数 `defaultCulture`，**自定义实现需要补上这个参数**。调用方源码兼容，除非曾把令牌按位置参数传在原来的位置（请改成 `ct: ct`）。`LinguaValidationException` 不再是 `sealed`，`ProjectOverview` 新增 `HasEntries` 属性。
 - 管理后台修改项目默认语种时，确认提示现在会说明：已有词条的源文案**不会**随之迁移。
 - 管理后台词条矩阵：最右列的列名由「AI 翻译」改为「操作」（它同时承载补全、重新翻译与删除）；行内动作改为紧凑按钮——「AI 补全」是图标加待补数量、只在有缺失时出现，「AI 重新翻译」与「删除」是常驻的图标按钮、不再收在「⋯」菜单里。重新翻译的悬停说明会点名将被覆盖的已审核译文；覆盖已审核译文、删除之前的确认不变。
-- **升级提示：** 仓库内 `appsettings.json` 的 AI 配置已改为 `hy-mt3-7b-mlx` + `Translation` 模式。请先在所配置的端点上部署该模型，或用 `Lingua__AI__Endpoint` / `Lingua__AI__ModelId` / `Lingua__AI__PromptMode` 覆盖（通用对话模型用 `Chat`）。模型必须出现在该端点自己的 `/v1/models` 里，在另一个端口上的不算——在此之前 AI 操作会以可见的 404 失败。
+- **升级提示：** AI 配置已迁入 DCC 项目配置对象 `AppSettings`（映射到宿主 `Lingua` 配置节，本地可用 `Lingua__AI__*` 覆盖），请先在所配置的端点上部署 `hy-mt3-7b-mlx`。模型必须出现在该端点自己的 `/v1/models` 里，在另一个端口上的不算——在此之前 AI 操作会以可见的 404 失败。
 - 管理后台按钮改为三个层级，只靠 Masa 参数表达（皮肤包通过 `--m-theme-*` 即可换色）：实心主色给每个区域唯一的主操作（发布、保存、新增术语），描边给常用操作（运行检查、AI 补全、新增词条、刷新、下载），文字按钮给低调操作（取消、撤销、编辑、删除）。此前约 20 个按钮写的是 `Variant="Text"`——Masa.Blazor 1.x 没有这个参数，它们全都渲染成默认的灰色实心按钮。
 - 语种完成度面板默认折叠成一行摘要（标题、规模、颜色图例、最近发布），按需展开，把首屏留给词条矩阵。`.lingua-metrics*` 样式已删除，`app-structure.css` 变短了。
 - 译文格静止时是虚线边框（悬停转实线、聚焦实线 + 主色），工具栏也写明了怎么改（点击 · Enter 保存 · Esc 撤销）。含换行的译文显示为只读（换行以 ⏎ 表示），点击或按 Enter 在抽屉里编辑——单行输入框会把换行压扁。
@@ -68,9 +65,8 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 - `MASA.Lingua.SDK.AspNetCore`：强类型 `IStringLocalizer<T>` 能为 `IStringLocalizer<Confirm>` 找到命名空间 `Confirm`（命名空间与 Key 的匹配忽略大小写）；缺词仍按小写的类型名前缀上报。
 - `MASA.Lingua.SDK.MasaBlazor`：若服务端仍下发仅大小写不同的 Key（旧版本服务端），它们在不区分大小写的 I18n 缓存里会合并成一条；现在会记一条 Warning，而不是悄悄发生。
 - 损坏的 `{culture}.flat.json` 不再让启动失败：忽略它（记 Warning），由嵌套文件重建扁平产物。
-- `DELETE /api/v1/projects/{project}` 现在会一并清理发布器里该项目的状态：内存包缓存、manifest 统计、SSE 补发记录与 `App_Data/i18n/{code}` 目录。此前删除后缓存仍在，`/i18n/{code}/{culture}.json` 对已删项目照样返回 200；同名重建的项目在没发布之前就会读到上一个项目的文案。
 - 磁盘文件只在数据库确认项目发布过（`LastPublishedAt`）时才被采信。从未发布过的项目不再对外提供、也不再在启动时恢复孤儿 `{culture}.json`，因此会正常执行引导发布，草稿差异也不再拿陈旧内容当对比基线。发布时还会删除不属于线上版本的 `{culture}.json` 残留文件。
-- `POST /api/v1/projects/{project}`：两个调用方并发创建同一个新项目时，只有真正插入这一行的一方返回 `created: true` 与写密钥，另一方返回 `created: false` 且不带密钥。新增 `IProjectCatalog.CreateProjectIfAbsentAsync`，告诉调用方这一行是不是本次调用创建的。
+- `IProjectCatalog.CreateProjectIfAbsentAsync` 会报告这一行是否由本次调用创建：并发创建同一个新项目时只有一方得到创建结果与写密钥，另一方拿到已有项目且不带新写密钥。
 - 编码早于校验规则的遗留项目，请求语言包 / manifest 时返回 404 而不是 500；修改这类项目的语种也不再被发布目录校验卡住。
 - 缺词上报把上报语种写进词条的上下文说明（草稿译文仍只建在项目默认语种上：上报的 defaultText 是源语言文案，不是译文）。
 - `If-None-Match` 处理改为只去掉恰好一个 `W/` 前缀，不再用 `TrimStart` 吃掉标签开头任意个 `W` 或 `/`。
@@ -83,14 +79,14 @@ MASA.Lingua 的所有显著变更记录于此。格式遵循 [Keep a Changelog](
 
 ### 安全
 
-- 凡是创建项目的地方都校验项目编码——HTTP 端点、仓储层、发布器（`LinguaProjectCodes`）：只允许 ASCII 字母、数字、`-`、`_`，长度 1–64，不做 Trim。编码会成为发布产物目录名（`App_Data/i18n/{code}`），此前匿名调用方可以创建出「发布产物写到 `i18n` 目录之外」的项目（路径穿越）。发布器对校验上线前已入库的项目保留防御性检查。
+- 凡是创建项目的地方都校验项目编码——仓储层与发布器（`LinguaProjectCodes`）：只允许 ASCII 字母、数字、`-`、`_`，长度 1–64。编码会成为发布产物目录名（`App_Data/i18n/{code}`），校验（以及删除公开匿名创建/删除端点）可防止路径穿越与误创建项目。发布器对校验上线前已入库的项目保留防御性检查。
 - MAUI 与 ASP.NET Core SDK 里会变成本地文件名的语种名，限定为字母、数字、`-`、`_`（最长 35 字符），畸形或被篡改的 manifest 无法把文件写到本地缓存目录之外。
-- 随仓库发布的 `appsettings*.json` 里的数据库连接串与 DCC Redis 密码已移除（改由环境变量或 user-secrets 提供，见接入指南）。**更早的提交里出现过的凭据仍留在 git 历史中——请轮换。**
+- 仓库仅保留单个 `appsettings.json`；`appsettings.Development.json` / `appsettings.Staging.json` 已移除（DCC `Environment`/`Cluster` 使用 `ASPNETCORE_ENVIRONMENT`/`Default` 默认值）。数据库连接串、DCC Redis 连接坐标（`Servers`、`DefaultDatabase`、`Password`）以及 DCC 密钥字段（`ConfigObjectSecret`、`Secret`、`PublicSecret`）已从 appsettings 与 EF 设计时工厂移除：数据库连接串改为通过 `MasaStackConfig.GetConnectionString("lingua")` 从 DCC 公共配置获取，AI 配置来自 DCC 项目配置对象 `AppSettings`（映射到宿主 `Lingua` 配置节），DCC 引导配置直接使用线上平台标准 ConfigMap `masastack` 注入的 `REDIS` JSON 与 `DCC_SECRET`；本地开发通过 .NET User Secrets（`scripts/init-dev-secrets.ps1`）提供。**更早的提交里出现过的凭据仍留在 git 历史中——请轮换。**
 
 ### 文档
 
 - 接入指南 README、MAUI 指南与中英文架构文档补充 Key / 命名空间重复规则：什么算冲突（`Confirm` Key + `Confirm.*` 命名空间；命名空间 `Confirm` 下的 Key `Confirm` 不算），如何检测与拦截，为什么 .NET SDK 读的是扁平产物，命名空间与 Key 忽略大小写的规则，以及快照 v2 / `{culture}.flat.json` 的目录布局。
-- 接入指南、CLI 指南、架构文档与快速开始：补充共享写密钥（强度建议、`lingua-sync push --key` / `LINGUA_WRITE_KEY`、401 / 403 排错）、SSO 管理后台导出路由、项目编码规则，以及 ASP.NET Core 同步的对账行为。更正 MAUI 测试条数（README 与 `maui.md` 此前不一致，现统一为 27）。
+- 接入指南、CLI 指南、架构文档与快速开始：补充 DCC 公共/项目配置与密钥注入、删除公开 `/api/v1` 写端点与 `Lingua:Distribution:WriteApiKey`、本地 .NET User Secrets 初始化，以及管理后台 SSO 导入/导出路由。更正 MAUI 测试条数（README 与 `maui.md` 此前不一致，现统一为 27）。
 - MAUI 接入指南：补充线程契约（变更通知在调用同步方法的上下文里触发，SDK 刻意不使用 `ConfigureAwait(false)`，有回归测试守着）、`LastSyncError`、注册期校验与超时、启动路径不要 `await InitializeAsync`、应用需自行持久化用户选择的语种，以及一条未经验证的 iOS `CFBundleLocalizations` 提示；「没有验证」清单同步扩充。
 - 部署指南（中英文）：新增「AI 翻译（可选）」一节——`Lingua:AI` 全部配置项、Hy-MT3 配置示例、吞吐（`词条数 × 语种数` 次请求）与采样参数说明（`repetition_penalty` 要在服务端设置）；架构文档的项目表补充两种提示词模式。
 - UI 工具类指南：补充按钮层级、「Masa 不存在的参数会被静默渲染成 HTML 属性」这个坑、传给 `Color` 的主题色名必须小写的规则（以及 `*--text` / `.primary` 这些类从哪来），和对应的守卫测试。

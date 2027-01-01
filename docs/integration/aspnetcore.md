@@ -10,7 +10,7 @@
 
 - Lingua 里已有这个项目并**发布过**；知道项目编码（例如内置示例 `auth-web-staging`）和服务地址。
 - 读发布产物不需要密钥（本 SDK 只做读取与缺词上报）；密钥只用于缺词上报（项目写密钥 `X-Lingua-Key`，仅服务端 SDK 支持，见下文「限制」）。
-  脚本化的创建 / 导入 / 导出默认匿名，服务端配置了共享写密钥 `Lingua:Distribution:WriteApiKey` 时才要求带密钥，见 [README 的访问策略](README.md)。
+  公开的建项目/删除/导入/导出 HTTP 端点已移除；创建、导入、编辑与发布在管理后台（SSO 登录）完成，见 [README 的访问策略](README.md)。
 
 ## 1. 引用
 
